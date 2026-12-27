@@ -26,7 +26,7 @@ export const PLACES = { goodluck: -10, wadeshwar: -168, roopali: -246, vaishali:
 export type Run = [number, number, number?];
 const EAST: Run[] = [[14, -386], [-394, -613], [-623, -LEN]], WEST: Run[] = [[-0.6, -238], [-248, -611], [-625, -LEN]];
 /** One ride: where it starts and ends, and how far the street is built past each end. */
-export interface Leg { id: string; title: string; from: string; to: string; mr: string; start: number; finish: number; top: number; end: number; east: Run[]; west: Run[]; spots: [string, number, number][]; zebra: number[] }
+export interface Leg { id: string; road?: "station";  title: string; from: string; to: string; mr: string; start: number; finish: number; top: number; end: number; east: Run[]; west: Run[]; spots: [string, number, number][]; zebra: number[] }
 export const FC_LEG: Leg = { id: "fc", title: "FC Road", from: "Cafe Goodluck", to: "the Fergusson College gate", mr: "एफसी रोड", start: 1.5, finish: PLACES.gate + 11, top: 40, end: -LEN, east: EAST, west: WEST, zebra: [-605.5, -180], spots: [["Goodluck", -14, -10], ["Wadeshwar", 13, PLACES.wadeshwar], ["Roopali", 13, PLACES.roopali], ["Vaishali", 13, PLACES.vaishali], ["College gate", -12, PLACES.gate]] };
 export const inside = (z: number, runs: Run[], pad = 0) => runs.some(([a, b]) => z < a - pad && z > b + pad);
 export const CELL = 60, FRONTS = [PLACES.wadeshwar, PLACES.roopali, PLACES.vaishali];
@@ -59,6 +59,13 @@ function metres(g: Geo, hex = "#ffffff") {
   n.setAttribute("color", new THREE.BufferAttribute(col, 3));
   for (const k of Object.keys(n.attributes)) if (!["position", "normal", "uv", "color"].includes(k)) n.deleteAttribute(k);
   return n;
+}
+const MAPPED = new Set(["plaster", "paver", "bark", "tile", "tin", "slab"]);
+/** Store a finished shape in about half the memory: small whole numbers for direction and colour, and no picture coordinates where none are used. */
+export function pack(g: Geo, kind?: string) {
+  const n = g.attributes.normal, c = g.attributes.color, N = n.count, a = new Int8Array(N * 4), b = c && !(kind && c.array instanceof Uint16Array) ? new Uint16Array(N * 4) : null; let top = 0; if (b) for (let i = 0; i < c.array.length; i++) top = Math.max(top, c.array[i] as number);
+  for (let i = 0; i < N; i++) { a[i * 4] = n.getX(i) * 127; a[i * 4 + 1] = n.getY(i) * 127; a[i * 4 + 2] = n.getZ(i) * 127; if (b) { b[i * 4] = c.getX(i) * 65535; b[i * 4 + 1] = c.getY(i) * 65535; b[i * 4 + 2] = c.getZ(i) * 65535; b[i * 4 + 3] = 65535; } }
+  g.setAttribute("normal", new THREE.BufferAttribute(a, 4, true)); if (b && top <= 1) g.setAttribute("color", new THREE.BufferAttribute(b, 4, true)); if (kind && !MAPPED.has(kind)) g.deleteAttribute("uv"); return g;
 }
 /** A block; long ones are cut along the street so they can follow a bend. */
 export const cube = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d, 1, 1, Math.max(1, Math.ceil(d / 4))).translate(x, y, z);
@@ -109,7 +116,7 @@ export class FCRoad {
   rider = new THREE.Group();
 
   constructor(protected r: THREE.WebGLRenderer, protected shadowLength = 16384, readonly plain = false, readonly leg: Leg = FC_LEG) {
-    this.len = Math.min(LEN, -leg.end); this.bend = new Bend(leg.top, leg.end);
+    this.len = leg.road ? 0 : Math.min(LEN, -leg.end); this.bend = new Bend(leg.top, leg.end, leg.road ?? "main");
     this.bodyMat = sculptMaterial(this.palette, this.clock, plain);
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 1.02;
@@ -143,7 +150,7 @@ export class FCRoad {
   }
 
   /** What stands along the street. */
-  protected build() { this.collegeSide(); this.shopSide(); this.lane(); this.trees(); this.furniture(); this.traffic(); this.people(); }
+  protected build() { if (this.len) { this.collegeSide(); this.shopSide(); this.lane(); } this.trees(); if (this.len) this.furniture(); this.traffic(); this.people(); }
 
   protected sky() {
     const dome = new THREE.Mesh(new THREE.SphereGeometry(700, 32, 20), new THREE.ShaderMaterial({
@@ -229,7 +236,7 @@ export class FCRoad {
     for (const [k, list] of Object.entries(this.batch)) {
       const cells: Record<number, Geo[]> = {};
       for (const g of list) { g.computeBoundingBox(); const b = g.boundingBox!; (cells[Math.floor((b.min.z + b.max.z) / 2 / CELL)] ??= []).push(g); }
-      for (const l of Object.values(cells)) this.place(new THREE.Mesh(mergeGeometries(l)!, this.m[k]));
+      for (const l of Object.values(cells)) this.place(new THREE.Mesh(pack(mergeGeometries(l)!, k), this.m[k]));
     }
     // All shop boards share one picture
     const slot = new Map<string, number>(); for (const b of this.boards) { const k = [b.text, b.bg, b.fg, (b.w / b.h).toFixed(1)].join(); if (!slot.has(k)) slot.set(k, slot.size); }
@@ -291,8 +298,8 @@ export class FCRoad {
     this.scene.add(g);
     // Raised footpaths behind black and yellow kerbs
     for (const [x0, x1, kerb, runs] of [[-10.9, -6.15, -6.05, this.leg.west], [8.75, 12.6, 8.65, this.leg.east]] as [number, number, number, Run[]][]) for (const [a, b, o = 0] of runs) {
-      for (let z = a; z > b; z -= CELL) { const e = Math.max(b, z - CELL); this.add("paver", cube(x1 - x0, 0.2, z - e, (x0 + x1) / 2 - o, 0.085, (z + e) / 2), "#e9e2d6"); }
-      for (let z = a; z > b; z -= 1.05) this.add("plaster", new THREE.BoxGeometry(0.22, 0.27, 1.02).translate(kerb - o + (R(z) - 0.5) * 0.02, 0.09 + (R(z + 3) - 0.5) * 0.02, z - 0.5), Math.round(z / 1.05) % 2 ? "#e0a019" : "#232220");
+      for (let z = a; z > b; z -= CELL) { const e = Math.max(b, z - CELL); this.add("paver", cube(x1 - x0, 0.2, z - e, (x0 + x1) / 2 + (x0 < 0 ? -o : o), 0.085, (z + e) / 2), "#e9e2d6"); }
+      for (let z = a; z > b; z -= 1.05) this.add("plaster", new THREE.BoxGeometry(0.22, 0.27, 1.02).translate(kerb + (x0 < 0 ? -o : o) + (R(z) - 0.5) * 0.02, 0.09 + (R(z + 3) - 0.5) * 0.02, z - 0.5), Math.round(z / 1.05) % 2 ? "#e0a019" : "#232220");
     }
     // Fallen leaves
     const lg = new THREE.PlaneGeometry(0.05, 0.02).rotateX(-Math.PI / 2), lm = this.matt({ roughness: 0.9, side: THREE.DoubleSide }), o = new THREE.Object3D();
@@ -335,7 +342,7 @@ export class FCRoad {
   protected foliage(key: string, cards: { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number }[], glow: number) {
     if (this.xf) for (const c of cards) { c.p.applyMatrix4(this.xf); c.n.transformDirection(this.xf); }
     const m = this.leafMat(key, glow), cells: Record<number, typeof cards> = {}; for (const c of cards) (cells[Math.floor(c.p.z / CELL)] ??= []).push(c);
-    for (const c of Object.values(cells)) this.place(new THREE.Mesh(this.leaves(key, c), m));
+    for (const c of Object.values(cells)) this.place(new THREE.Mesh(pack(this.leaves(key, c)), m));
   }
 
   protected leafMat(key: string, glow: number) {
@@ -354,7 +361,7 @@ export class FCRoad {
   protected forest!: { wood: Geo; leaf: Geo; thin: { wood: Geo; leaf: Geo } }[]; protected leafM!: THREE.Material;
   protected trees() {
     const kinds = (this.forest = [0, 1, 2].map((k) => ({ ...this.rainTree(k * 91 + 7), thin: this.rainTree(k * 91 + 7, true) }))), leafM = (this.leafM = this.leafMat("rain", 1.15));
-    const spots: [number, number, number, number, number][] = [];
+    if (!this.len) return; const spots: [number, number, number, number, number][] = [];
     // Along both kerbs: these make the tunnel
     for (let i = 0; i < 68 && 10 - i * 13.4 > -this.len - (this.leg.end < -LEN ? 0 : 40); i++) {
       const z = 4 - i * 13.4 + (R(i) - 0.5) * 4, e = z - 6 + (R(i + 5) - 0.5) * 3;
@@ -596,11 +603,13 @@ export class FCRoad {
   /** Queue one more copy of a sculpted figure. */
   protected crowd(name: string, x: number, z: number, a: number, l: Look, y?: number, lean?: number) { if (this.xf) { const v = new THREE.Vector3(x, 0, z).applyMatrix4(this.xf); x = v.x; z = v.z; a += Math.atan2(this.xf.elements[8], this.xf.elements[0]); } const key = name + JSON.stringify(l); (this.bodies[key] ??= { name, look: l, at: [] }).at.push([x, z, a, y, lean]); }
   protected folk: { batch: Batch; list: { m: THREE.Matrix4; look: number }[] }[] = [];
+  /** Which way the rider is facing along the road: 1 as built, -1 riding back. */
+  dir = 1;
   protected seen = "";
   /** Sort everyone standing or parked by how close they are: full detail beside the bike, sketches down the road. */
   protected gather(z: number) {
-    const key = `${Math.round(z / 2.5)}:${this.detail.near}:${this.detail.far}`; if (key === this.seen) return; this.seen = key;
-    const far = Math.min(170, this.detail.far); for (const f of this.folk) { f.batch.begin(); for (const q of f.list) { const d = z - q.m.elements[14]; if (d > far) break; if (d > -14) f.batch.put(q.m, q.look, Math.hypot(d, q.m.elements[12])); } f.batch.end(); }
+    const key = `${this.dir}:${Math.round(z / 2.5)}:${this.detail.near}:${this.detail.far}`; if (key === this.seen) return; this.seen = key;
+    const far = Math.min(170, this.detail.far); for (const f of this.folk) { f.batch.begin(); for (const q of f.list) { const d = (z - q.m.elements[14]) * this.dir; if (d > far) { if (this.dir > 0) break; continue; } if (d > -14) f.batch.put(q.m, q.look, Math.hypot(d, q.m.elements[12])); } f.batch.end(); }
   }
   protected setBodies() {
     const by: Record<string, { m: THREE.Matrix4; look: number }[]> = {}, o = new THREE.Object3D();
@@ -699,6 +708,7 @@ export class FCRoad {
   protected parked!: (x: number, z: number, a: number, k: number, lean?: number) => void;
   protected traffic() {
     const parked = (x: number, z: number, a: number, k: number, lean = 0.1) => { const m = R(k * 1.7 + 4) > 0.66; this.crowd(m ? "motorcycle" : "scooter", x, z, a, ride(Math.floor(R(k * 3.1) * 9), m), 0, lean); };
+    this.parked = parked; if (!this.len) return;
     let k = 0; const cars: Record<string, [number, number, number][]> = { "#e8e8e6": [], "#2b4a78": [], "#8f9499": [], "#8d1f1c": [] }, paints = Object.keys(cars);
     // Two-wheelers nosed in nearly the whole way, a run of cars here and there
     for (let z = 9; z > -this.len + 6; z -= 0.76 + R(z) * 0.2) {
@@ -727,7 +737,7 @@ export class FCRoad {
     /** Girls out together, three across. */
     const trio = (x: number, z: number, a: number) => { for (const e of [-1, 0, 1]) add("walk", x + Math.cos(a) * e * 0.56, z - Math.sin(a) * e * 0.56 + (e ? 0.12 : 0), a - e * 0.1, true); };
     const pair = (x: number, z: number, a: number, pose: Pose = "walk") => { const s = 0.29; add(pose, x + Math.cos(a) * s, z - Math.sin(a) * s, a + 0.16, false); add(pose, x - Math.cos(a) * s, z + Math.sin(a) * s, a - 0.16, true); };
-    this.social = { add, ring, trio, pair };
+    this.social = { add, ring, trio, pair }; if (!this.len) return;
     // Outside Goodluck
     ring(-9.4, -5.2, 4); ring(-10.2, -10.4, 5, 0.75); ring(-8.6, -15.2, 3); pair(-9.4, -1.9, 2.6); pair(-8.2, -18.5, 0.1); pair(-10.6, -13.6, 1.4, "chat"); add("phone", -7.7, -8, 1.5); pair(-14.8, -0.9, 1.3);
     trio(-9.3, -3.4, 0.05); trio(-9.2, -21.6, 3.2); ring(10.6, 3.6, 4); trio(10.2, 1.0, 0.1); pair(4.6, -17.5, 1.7);
@@ -754,7 +764,7 @@ export class FCRoad {
   }
 
   /** Height of the ground at a spot: footpaths are raised. */
-  ground(x: number, z: number) { if (x > 8.7) return inside(z, this.leg.east) ? 0.185 : 0; if (x > -6.15) return 0; const w = this.leg.west.find(([a, b]) => z < a && z > b); return w && x < -6.15 - (w[2] ?? 0) ? 0.185 : 0; }
+  ground(x: number, z: number) { if (x > 8.7) { const e = this.leg.east.find(([a, b]) => z < a && z > b); return e && x > 8.7 + (e[2] ?? 0) ? 0.185 : 0; } if (x > -6.15) return 0; const w = this.leg.west.find(([a, b]) => z < a && z > b); return w && x < -6.15 - (w[2] ?? 0) ? 0.185 : 0; }
 
   protected me() {
     for (const [n, l] of [["motorcycle", { ...ride(2, true), [PART.stand]: ["#000000", -1] }], ["moto_m0", { ...look(3), 5: ["#2f5f8c", K.checks], 6: ["#2c3c5e", K.denim], 9: ["#7a2a20", K.cloth], 14: ["#d9d6cd", K.paint] }]] as [string, Look][]) { const x = new THREE.InstancedMesh(dress(sculpt(this.sc, n), [this.palette.row(l)]), this.bodyMat, 1); x.setMatrixAt(0, new THREE.Matrix4()); x.frustumCulled = false; x.castShadow = x.receiveShadow = true; this.rider.add(x); }

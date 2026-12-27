@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { Batch, cityBus, FCRoad, inside, look, rickshaw, ride as machine } from "./fcroad";
 import { PART } from "./sculpt";
+import type { Run } from "./fcroad";
 
 // The race: from one end of a leg to the other, through moving traffic.
 const TOP = 19.4, BOOST = 27.5, EDGE: [number, number] = [-5.35, 5.35];
@@ -16,13 +17,16 @@ class Herd {
     const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d")!, q = g.createRadialGradient(32, 32, 4, 32, 32, 32); q.addColorStop(0, "rgba(0,0,0,.78)"); q.addColorStop(0.55, "rgba(0,0,0,.5)"); q.addColorStop(1, "rgba(0,0,0,0)"); g.fillStyle = q; g.fillRect(0, 0, 64, 64);
     this.pool = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, color: "#101418" }), 130); this.pool.frustumCulled = false; this.pool.renderOrder = 1; road.scene.add(this.pool);
   }
-  shade(x: number, y: number, z: number, w: number, l: number, yaw: number) { if (this.pool.count >= 130) return; const o = this.o; o.position.set(x + 0.16, y + 0.014, z - 0.08); o.rotation.set(0, yaw, 0); o.scale.set(w, 1, l); o.updateMatrix(); o.scale.set(1, 1, 1); this.pool.setMatrixAt(this.pool.count++, o.matrix); }
+  /** Riding back, everything that moves with the rider is turned about this spot. */
+  about: number | null = null;
+  shade(x: number, y: number, z: number, w: number, l: number, yaw: number) { if (this.pool.count >= 130) return; if (this.about !== null) { x = -x; z = this.about - z; } const o = this.o; o.position.set(x + 0.16, y + 0.014, z - 0.08); o.rotation.set(0, yaw, 0); o.scale.set(w, 1, l); o.updateMatrix(); o.scale.set(1, 1, 1); this.pool.setMatrixAt(this.pool.count++, o.matrix); }
   add(name: string, cap: number, own?: THREE.BufferGeometry) {
     if (!own) { this.kinds[name] = new Batch(this.road, name, cap); return; }
     const m = (this.plain[name] = new THREE.InstancedMesh(own, this.road.paintMat, cap)); m.receiveShadow = true; m.frustumCulled = false; m.count = 0; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.road.scene.add(m);
   }
   begin() { for (const k of Object.values(this.kinds)) k.begin(); for (const m of Object.values(this.plain)) m.count = 0; this.pool.count = 0; }
   put(name: string, x: number, y: number, z: number, yaw: number, lean: number, row: number, dist: number) {
+    if (this.about !== null) { x = -x; z = this.about - z; yaw += Math.PI; }
     const o = this.o; o.position.set(x, y, z); o.rotation.set(0, yaw, lean, "YXZ"); o.updateMatrix(); const k = this.kinds[name]; if (k) { k.put(o.matrix, row, dist); return; }
     const m = this.plain[name]; if (m.count < m.instanceMatrix.count) m.setMatrixAt(m.count++, o.matrix);
   }
@@ -41,7 +45,12 @@ export class Ride {
   input = { left: 0, right: 0, go: 0, brake: 0, boost: 0 };
   rivals: Rival[] = []; traffic: Mover[] = []; glasses: { x: number; z: number; got: boolean }[] = [];
   tilt = 0; place = 1; near = 0; hits = 0; topSpeed = 0; best = 0;
-  on: (what: "beep" | "go" | "hit" | "near" | "chai" | "horn" | "done" | "scrape", pan?: number) => void = () => {};
+  on: (what: "beep" | "go" | "hit" | "near" | "chai" | "horn" | "done" | "scrape" | "end", pan?: number) => void = () => {};
+  /** Free ride: no rivals, no clock, and you can turn round. Riding back, the sums still run "forwards" and are turned about on the way to the screen. */
+  free = false; back = false; private pivot = 0;
+  get rx() { return this.back ? -this.x : this.x; }
+  get rz() { return this.back ? this.pivot - this.z : this.z; }
+  private real(z: number) { return this.back ? this.pivot - z : z; }
   private herd: Herd; private cup: THREE.InstancedMesh; private wait = 0; private last = 0; private fov = 56; cam = new THREE.Vector3(1.15, 1.75, 5.9); private aim = new THREE.Vector3(-0.5, 2, -14);
 
   readonly START: number; readonly FINISH: number; readonly distance: number;
@@ -66,15 +75,22 @@ export class Ride {
     this.rivals = ([["Sagar", 0.985, -2.3, "motorcycle", "moto_m0"], ["Pooja", 0.96, 2.9, "scooter", "ride_f0"], ["Tejas", 0.93, -4.2, "motorcycle", "moto_m0"], ["Omkar", 0.9, 4.6, "scooter", "ride_m1"]] as [string, number, number, Kind, string][]).map(([name, skill, x, kind, rider], i) => ({
       name, skill, kind, x, z: this.START - 0.6 - (i % 2) * 1.4, v: 0, want: 0, lane: x, yaw: 0, lean: 0, bump: 0, passed: true, next: 1 + i, done: 0, crew: [rider], rows: [P.row({ ...machine(i * 3 + 3, kind === "motorcycle"), ...off }), P.row({ ...look(i * 7 + 4, rider.includes("_f")), [PART.helm]: [["#c9a227", "#b23a5a", "#2a6db0", "#3f8f5a"][i], 5] })],
     }));
-    this.traffic = []; for (let i = 0; i < 38; i++) this.traffic.push(this.free(() => this.START - 25 - i * 4.6 - rnd() * 3));
+    this.traffic = []; for (let i = 0; i < 38; i++) this.traffic.push(this.free_(() => this.START - 25 - i * 4.6 - rnd() * 3));
     this.glasses = []; for (let i = 0, z = this.START - 70; z > this.FINISH + 40; i++, z -= 58 + ((i * 37) % 30)) this.glasses.push({ z, x: [-3.4, 2.6, 0.2, 3.8, -2.2, 1.6, -4.2, 0.8][i % 8], got: false });
-    this.facing = []; if (this.road.leg.west.some((w) => w[2])) for (let i = 0; i < 16; i++) { const m = this.spawn(0); this.facing.push({ kind: m.kind, x: (i % 2 ? -9.4 : -12.7) + (rnd() - 0.5) * 0.7, z: this.START - 200 + i * 14, v: m.want + 2, rows: m.rows, crew: m.crew }); }
+    this.facing = []; const two = (l: Run[]) => l.some((w) => w[2]), right = two(this.road.leg.east); if (right || two(this.road.leg.west)) for (let i = 0; i < 16; i++) { const m = this.spawn(0); this.facing.push({ kind: m.kind, x: (right ? 1 : -1) * (i % 2 ? (right ? 11.2 : 9.4) : right ? 15 : 12.7) + (rnd() - 0.5) * 0.7, z: this.START - 200 + i * 14, v: m.want + 2, rows: m.rows, crew: m.crew }); }
     this.cam.set(1.15, 1.75, this.START + 4.4); this.aim.set(-0.5, 2, this.START - 15.5);
   }
-  start() { this.reset(); this.phase = "count"; this.wait = 3.2; this.last = 4; }
+  start() { this.free = this.back = false; this.reset(); this.phase = "count"; this.wait = 3.2; this.last = 4; }
+  /** Ride for its own sake, from either end of the road. */
+  roam(from: "start" | "finish" = "start") {
+    this.free = true; this.back = false; this.reset(); this.rivals = []; this.phase = "race"; this.fuel = 1; if (from === "finish") { this.z = this.FINISH + 6; this.turnBack(); } this.settle(); this.lost = false;
+  }
+  turnBack() { const x = this.rx, z = this.rz; this.back = !this.back; this.z = z; this.pivot = 2 * z; this.x = clamp(this.back ? -x : x, ...EDGE); this.v = Math.min(this.v, 4); this.lean = this.yaw = 0; this.settle(); this.lost = false; }
+  private settle() { this.cam.set(this.x, 3.25, this.z + 5.9); this.aim.set(this.x * 0.74, 1.15, this.z - 17); this.traffic.forEach((m, i) => Object.assign(m, this.free_(() => this.z - 22 - i * 4.6 - rnd() * 3, m))); }
+  private lost = false;
 
   /** A newcomer with room around it. */
-  private free(z: () => number, skip?: Mover) { let m = this.spawn(z()); for (let i = 0; i < 12; i++) { const n = m; if (!this.traffic.some((o) => o !== skip && Math.abs(o.x - n.x) < SIZE[o.kind][0] + SIZE[n.kind][0] + 0.3 && Math.abs(o.z - n.z) < SIZE[o.kind][1] + SIZE[n.kind][1] + 2)) break; m = this.spawn(z()); } return m; }
+  private free_(z: () => number, skip?: Mover) { let m = this.spawn(z()); for (let i = 0; i < 12; i++) { const n = m; if (!this.traffic.some((o) => o !== skip && Math.abs(o.x - n.x) < SIZE[o.kind][0] + SIZE[n.kind][0] + 0.3 && Math.abs(o.z - n.z) < SIZE[o.kind][1] + SIZE[n.kind][1] + 2)) break; m = this.spawn(z()); } return m; }
 
   private spawn(z: number): Mover {
     const q = rnd(), kind: Kind = q < 0.56 ? "scooter" : q < 0.74 ? "auto" : q < 0.96 ? "car" : "bus", P = this.road.palette, n = Math.floor(rnd() * 40), off = { [PART.stand]: ["#000000", -1] as [string, number] };
@@ -91,9 +107,10 @@ export class Ride {
     const racing = this.phase === "race"; if (racing) this.time += dt; if (racing || this.phase === "done") this.lap += dt;
     this.me(dt, racing); this.others(dt); this.racers(dt, racing);
     this.place = 1 + this.rivals.filter((r) => r.done ? this.phase !== "done" || r.done < this.time : this.phase !== "done" && r.z < this.z).length;
-    for (const w of this.road.walkers) { if (Math.abs(w.z - this.z) > 170) continue; w.z += w.dir * 1.2 * dt; w.home ??= w.z; const e = w.z - w.home; if (e * w.dir > 0 && (Math.abs(e) > 40 || !inside(w.z + w.dir, w.x > 0 ? this.road.leg.east : this.road.leg.west))) w.dir = -w.dir; }
-    for (const m of this.facing) { m.z += m.v * dt; if (m.z > this.z + 24) m.z -= 224; else if (m.z < this.z - 200) m.z += 224; }
-    if (racing && this.z <= this.FINISH) { this.phase = "done"; if (!this.best || this.time < this.best) this.best = this.time; this.on("done"); }
+    for (const w of this.road.walkers) { if (Math.abs(w.z - this.rz) > 170) continue; w.z += w.dir * 1.2 * dt; w.home ??= w.z; const e = w.z - w.home; if (e * w.dir > 0 && (Math.abs(e) > 40 || !inside(w.z + w.dir, w.x > 0 ? this.road.leg.east : this.road.leg.west))) w.dir = -w.dir; }
+    for (const m of this.facing) { m.z += m.v * dt; const p = this.rz, a = this.back ? 200 : 24, b = 224 - a; if (m.z > p + a) m.z -= 224; else if (m.z < p - b) m.z += 224; }
+    if (this.free && racing) { const z = this.rz, over = z < this.FINISH ? "finish" : z > this.START + 2 ? "start" : ""; if (over && this.back === (over === "start")) { this.v = 0; this.z = this.real(over === "finish" ? this.FINISH : this.START + 2); if (!this.lost) { this.lost = true; this.on("end", over === "finish" ? 1 : -1); } } }
+    else if (racing && this.z <= this.FINISH) { this.phase = "done"; if (!this.best || this.time < this.best) this.best = this.time; this.on("done"); }
     this.draw(dt);
   }
 
@@ -107,13 +124,13 @@ export class Ride {
     const grip = clamp(this.v / 7, 0, 1); this.lean += (steer * 0.44 * grip - this.lean) * Math.min(1, dt * 7);
     this.x += (this.lean / 0.44) * (3.6 + this.v * 0.17) * dt * grip;
     // A bend pushes you wide the faster you take it
-    const turn = this.road.bend.turn(this.z); this.x -= turn * this.v * this.v * 0.24 * dt; this.tilt += (clamp(turn * this.v * this.v * 0.045, -0.34, 0.34) - this.tilt) * Math.min(1, dt * 5); this.yaw += (-this.lean * 0.38 - this.yaw) * Math.min(1, dt * 8);
+    const turn = this.road.bend.turn(this.rz) * (this.back ? -1 : 1); this.x -= turn * this.v * this.v * 0.24 * dt; this.tilt += (clamp(turn * this.v * this.v * 0.045, -0.34, 0.34) - this.tilt) * Math.min(1, dt * 5); this.yaw += (-this.lean * 0.38 - this.yaw) * Math.min(1, dt * 8);
     if (this.x < EDGE[0] || this.x > EDGE[1]) { this.x = clamp(this.x, ...EDGE); if (this.v > 7) { this.v -= 9 * dt; this.shake = Math.max(this.shake, 0.12); if (rnd() < dt * 5) this.on("scrape", Math.sign(this.x)); } }
     this.z -= this.v * dt; this.shake = Math.max(0, this.shake - dt * 1.6);
     // The two autos waiting by Roopali stick out into the road
-    if (this.road.len > 640 && Math.abs(this.x + 4.9) < 1.05 && Math.abs(this.z + 254) < 2.3 && this.v > 3) this.crash(-4.9);
+    if (this.road.len > 640 && Math.abs(this.rx + 4.9) < 1.05 && Math.abs(this.rz + 254) < 2.3 && this.v > 3) this.crash(this.back ? 4.9 : -4.9);
     if (!racing) return;
-    for (const g of this.glasses) if (!g.got && Math.abs(g.z - this.z) < 1.2 && Math.abs(g.x - this.x) < 0.95) { g.got = true; this.fuel = Math.min(1, this.fuel + 0.45); this.on("chai"); }
+    for (const g of this.glasses) if (!g.got && Math.abs(g.z - this.rz) < 1.2 && Math.abs(g.x - this.rx) < 0.95) { g.got = true; this.fuel = Math.min(1, this.fuel + 0.45); this.on("chai"); }
   }
   private crash(from: number) { this.v *= 0.34; this.x = clamp(this.x + (this.x >= from ? 0.55 : -0.55), ...EDGE); this.lean *= -0.4; this.shake = 0.6; this.hits++; this.on("hit"); }
 
@@ -128,7 +145,7 @@ export class Ride {
         // Side by side and too close: the one behind drops back, both ease apart
         const side = w + SIZE[o.kind][0] + 0.12 - Math.abs(o.x - m.x), along = l + SIZE[o.kind][1] - Math.abs(o.z - m.z); if (side > 0 && along > 0) { if (m.z >= o.z) want = Math.min(want, o.v * 0.6); if (m.kind !== "bus") { const s = m.x >= o.x ? 1 : -1; m.x = clamp(m.x + s * Math.min(side, 1.6 * dt), -4.8, 4.7); m.lane = m.x; } } }
       m.v += clamp(want - m.v, -7 * dt, 3 * dt); const dx = clamp(m.lane - m.x, -1.5, 1.5) * Math.min(1, m.v / 5); m.x += dx * dt; m.z -= m.v * dt; m.yaw += (-dx * 0.09 - m.yaw) * Math.min(1, dt * 5); m.lean = m.kind === "scooter" ? dx * 0.13 : 0;
-      if (m.z > this.z + 24) Object.assign(m, this.free(() => this.z - 150 - rnd() * 50, m)); else if (m.z < this.z - 215) Object.assign(m, this.phase === "race" ? this.free(() => this.z + 20, m) : this.free(() => this.z - 30 - rnd() * 60, m));
+      if (m.z > this.z + 24) Object.assign(m, this.free_(() => this.z - 150 - rnd() * 50, m)); else if (m.z < this.z - 215) Object.assign(m, this.phase === "race" ? this.free_(() => this.z + 20, m) : this.free_(() => this.z - 30 - rnd() * 60, m));
       const ax = Math.abs(m.x - this.x), az = Math.abs(m.z - this.z);
       if (this.phase === "race") {
         if (ax < w + 0.32 && az < l + 0.9) { if (m.bump <= 0) { m.bump = 1.4; const rear = this.z > m.z + l * 0.5; m.v += 1.5; this.crash(m.x); if (rear) { this.v = Math.min(this.v, m.v * 0.8); this.z = Math.max(this.z, m.z + l + 0.95); } } }
@@ -154,19 +171,20 @@ export class Ride {
   }
 
   private draw(dt: number) {
-    const h = this.herd, R = this.road; h.begin();
+    const h = this.herd, R = this.road, cz = this.real(this.cam.z), way = this.back ? -1 : 1; R.dir = way; h.begin(); h.about = this.back ? this.pivot : null;
     for (const m of [...this.traffic, ...this.rivals]) { const d = Math.abs(m.z - this.cam.z), y = m.v > 0.5 ? Math.sin(this.t * 17 + m.x * 9) * 0.006 : 0; if (d > 200 || m.z > this.cam.z + 14) continue; const bike = m.kind === "scooter" || m.kind === "motorcycle"; const [hw, hl] = SIZE[m.kind]; if (d < 90) h.shade(m.x, 0, m.z, hw * (bike ? 2.7 : 2.5), hl * 2.45, m.yaw); h.put(m.kind, m.x, y, m.z, Math.PI + m.yaw, bike ? m.lean : 0, m.rows[0], d); m.crew.forEach((c, i) => h.put(c, m.x, y, m.z, Math.PI + m.yaw, m.lean, m.rows[i + 1], d)); }
-    for (const m of this.facing) { const d = Math.abs(m.z - this.cam.z), w = R.leg.west.find(([a, b]) => m.z < a && m.z > b); if (!w?.[2] || d > 190 || m.z > this.cam.z + 14) continue; const [hw, hl] = SIZE[m.kind], bike = m.kind === "scooter"; if (d < 90) h.shade(m.x, 0, m.z, hw * 2.6, hl * 2.45, 0); h.put(m.kind, m.x, 0, m.z, 0, 0, m.rows[0], d); void bike; m.crew.forEach((c, i) => h.put(c, m.x, 0, m.z, 0, 0, m.rows[i + 1], d)); }
-    for (const w of R.walkers) { const d = Math.abs(w.z - this.cam.z); if (d < 130 && w.z < this.cam.z + 14) { if (d < 40) h.shade(w.x, R.ground(w.x, w.z), w.z, 0.75, 0.75, 0); h.put(w.name, w.x, R.ground(w.x, w.z), w.z, (w.dir > 0 ? 0 : Math.PI) + w.lean, 0, w.look + 0.25, d); } }
-    h.shade(this.x, 0, this.z, 1.15, 2.4, this.yaw); h.end();
-    const o = new THREE.Object3D(); let n = 0; for (const g of this.glasses) if (!g.got && g.z < this.z + 12 && n < 10) { o.position.set(g.x, 0.55 + Math.sin(this.t * 2.6 + g.z) * 0.07, g.z); o.rotation.set(0, this.t * 1.5, 0.12); o.scale.setScalar(1.15); o.updateMatrix(); this.cup.setMatrixAt(n++, o.matrix); } this.cup.count = n; this.cup.instanceMatrix.needsUpdate = true;
-    R.rider.position.set(this.x, this.v > 1 ? Math.sin(this.t * 23) * 0.004 : 0, this.z); R.rider.rotation.set(this.boosting ? -0.02 : 0, Math.PI + this.yaw, this.lean + this.tilt, "YXZ");
+    h.shade(this.x, 0, this.z, 1.15, 2.4, this.yaw); h.about = null;
+    for (const m of this.facing) { const d = Math.abs(m.z - cz), w = (m.x < 0 ? R.leg.west : R.leg.east).find(([a, b]) => m.z < a && m.z > b); if (!w?.[2] || d > 190 || (m.z - cz) * way > 14) continue; const [hw, hl] = SIZE[m.kind], bike = m.kind === "scooter"; if (d < 90) h.shade(m.x, 0, m.z, hw * 2.6, hl * 2.45, 0); h.put(m.kind, m.x, 0, m.z, 0, 0, m.rows[0], d); void bike; m.crew.forEach((c, i) => h.put(c, m.x, 0, m.z, 0, 0, m.rows[i + 1], d)); }
+    for (const w of R.walkers) { const d = Math.abs(w.z - cz); if (d < 130 && (w.z - cz) * way < 14) { if (d < 40) h.shade(w.x, R.ground(w.x, w.z), w.z, 0.75, 0.75, 0); h.put(w.name, w.x, R.ground(w.x, w.z), w.z, (w.dir > 0 ? 0 : Math.PI) + w.lean, 0, w.look + 0.25, d); } }
+    h.end();
+    const o = new THREE.Object3D(); let n = 0; for (const g of this.glasses) if (!g.got && (g.z - this.rz) * way < 12 && Math.abs(g.z - this.rz) < 400 && n < 10) { o.position.set(g.x, 0.55 + Math.sin(this.t * 2.6 + g.z) * 0.07, g.z); o.rotation.set(0, this.t * 1.5, 0.12); o.scale.setScalar(1.15); o.updateMatrix(); this.cup.setMatrixAt(n++, o.matrix); } this.cup.count = n; this.cup.instanceMatrix.needsUpdate = true;
+    R.rider.position.set(this.rx, this.v > 1 ? Math.sin(this.t * 23) * 0.004 : 0, this.rz); R.rider.rotation.set(this.boosting ? -0.02 : 0, (this.back ? 0 : Math.PI) + this.yaw, this.lean + this.tilt, "YXZ");
     // The camera trails the bike, drops and widens with speed
     const s = this.v / TOP, k = 1 - Math.exp(-dt * 7), back = 5.9 - s * 0.3 + (this.boosting ? 0.6 : 0);
     if (this.phase === "ready") { const a = Math.sin(this.t * 0.22); this.cam.set(1.7 + a * 1.1, 1.55, this.START + 3.6); this.aim.set(-0.7, 1.75, this.START - 15.5); }
     else { this.cam.x += (this.x * 0.88 - this.cam.x) * k; this.cam.y += (3.25 - this.cam.y) * Math.min(1, dt * 2.6); this.cam.z = this.z + back; this.aim.set(this.x * 0.74, 1.15, this.z - 17); }
     const q = this.shake * this.shake * 0.5; this.fov += (54 + s * 11 + (this.boosting ? 11 : 0) - this.fov) * Math.min(1, dt * 4);
-    this.eye = [this.cam.x + (rnd() - 0.5) * q, this.cam.y + (rnd() - 0.5) * q, this.cam.z]; this.look = this.aim.toArray(); R.camera.up.set(Math.sin((this.lean + this.tilt) * 0.13), 1, 0);
+    this.eye = [this.cam.x + (rnd() - 0.5) * q, this.cam.y + (rnd() - 0.5) * q, this.cam.z]; this.look = this.aim.toArray(); if (this.back) { this.eye = [-this.eye[0], this.eye[1], this.pivot - this.eye[2]]; this.look = [-this.look[0], this.look[1], this.pivot - this.look[2]]; } R.camera.up.set(Math.sin((this.lean + this.tilt) * 0.13) * way, 1, 0);
   }
   eye: [number, number, number] = [1.15, 1.75, 5.9]; look: [number, number, number] = [-0.5, 2, -14];
   paint(w: number, h: number) { const wide = w / h, f = wide < 1 ? Math.min(92, this.fov * (1 + (1 - wide) * 0.55)) : this.fov; this.road.render(w, h, this.eye, this.look, f); }
