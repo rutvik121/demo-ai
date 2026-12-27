@@ -9,13 +9,14 @@ for (const f of fs.readdirSync(dir).sort()) {
   while (o < b.length) { const [m, nv, nt] = [0, 4, 8].map((k) => b.readInt32LE(o + k)); o += 12; const P = new Float32Array(b.buffer.slice(b.byteOffset + o, b.byteOffset + o + nv * 24)); o += nv * 24; const T = new Uint32Array(b.buffer.slice(b.byteOffset + o, b.byteOffset + o + nt * 4)); o += nt * 4; parts.push({ m, nv, P, T }); }
   const name = f.replace(".part", ""); meta[name] = [];
   const count = {}; for (const p of parts) count[p.m] = (count[p.m] ?? 0) + p.T.length;
-  for (const lod of [1, 0.24]) {
+  for (const lod of [1, 0.2, 0.042]) {
     const pos = [], nor = [], idx = []; let base = 0;
     for (const { m, nv, P, T } of parts) {
       const x = new Float32Array(nv * 3), n = new Float32Array(nv * 3); for (let i = 0; i < nv; i++) { x.set(P.subarray(i * 6, i * 6 + 3), i * 3); n.set(P.subarray(i * 6 + 3, i * 6 + 6), i * 3); }
       const want = (((human[m] ?? vehicle[m]) * T.length) / count[m]) * lod;
       if (lod < 1 && m < 4 && m > 0) continue;
-      const [R] = S.simplifyWithAttributes(T, x, 3, n, 3, [0.35, 0.35, 0.35], null, Math.min(T.length / 3, Math.max(24, Math.floor(want))) * 3, 0.2, ["Prune"]);
+      if (lod < 0.1 && [8, 10, 12, 13, 16, 27, 28, 30, 31].includes(m)) continue;
+      const [R] = S.simplifyWithAttributes(T, x, 3, n, 3, [0.35, 0.35, 0.35], null, Math.min(T.length / 3, Math.max(lod < 0.1 ? 8 : 24, Math.floor(want))) * 3, lod < 0.1 ? 1 : 0.2, ["Prune"]);
       const map = new Map(); for (const i of R) { if (!map.has(i)) { map.set(i, base + map.size); for (let k = 0; k < 3; k++) { pos.push(Math.round(x[i * 3 + k] * 8192)); nor.push(Math.round(n[i * 3 + k] * 127)); } nor.push(m); } idx.push(map.get(i)); }
       base += map.size;
     }

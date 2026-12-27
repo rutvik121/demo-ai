@@ -7,6 +7,7 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { contactShade } from "./contact";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { FXAAPass } from "three/examples/jsm/postprocessing/FXAAPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 
 // One stretch of FC Road, from the Goodluck Chowk end towards the college gate. Metres.
@@ -19,7 +20,7 @@ export const LEN = 720;
 /** How far along the road each place stands, in metres from Cafe Goodluck, measured between map positions. */
 export const PLACES = { goodluck: -10, wadeshwar: -168, roopali: -246, vaishali: -409, gate: -618 } as const;
 // Side roads: Paranjape and Shirole on the shop side, BMCC Road and the college gate on the other
-const EAST: [number, number][] = [[14, -386], [-394, -613], [-623, -LEN]], WEST: [number, number][] = [[-0.6, -238], [-248, -611], [-625, -LEN]];
+export const EAST: [number, number][] = [[14, -386], [-394, -613], [-623, -LEN]], WEST: [number, number][] = [[-0.6, -238], [-248, -611], [-625, -LEN]];
 const inside = (z: number, runs: [number, number][], pad = 0) => runs.some(([a, b]) => z < a - pad && z > b + pad);
 const CELL = 60, FRONTS = [PLACES.wadeshwar, PLACES.roopali, PLACES.vaishali];
 const SUN = new THREE.Vector3(-0.62, 0.70, 0.36).normalize();
@@ -52,6 +53,20 @@ function metres(g: Geo, hex = "#ffffff") {
   return n;
 }
 const cube = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+
+/** Copies of one figure at three levels of detail. */
+export class Batch {
+  private lods: THREE.InstancedMesh[];
+  constructor(private road: FCRoad, name: string, cap: number) {
+    this.lods = [0, 1, 2].map((l) => { const n = l ? cap : Math.min(cap, 40), g = dress(sculpt(road.sc, name, l), new Array(n).fill(0)), m = new THREE.InstancedMesh(g, road.bodyMat, n); (g.attributes.look as THREE.InstancedBufferAttribute).setUsage(THREE.DynamicDrawUsage); m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.count = 0; m.visible = false; road.scene.add(m); return m; });
+  }
+  begin() { for (const m of this.lods) m.count = 0; }
+  put(at: THREE.Matrix4, look: number, d: number) {
+    const near = this.road.detail.near; let l = d < near * 0.44 ? 0 : d < near * 1.15 ? 1 : 2; while (l < 2 && this.lods[l].count >= this.lods[l].instanceMatrix.count) l++;
+    const m = this.lods[l]; if (m.count >= m.instanceMatrix.count) return; m.setMatrixAt(m.count, at); (m.geometry.attributes.look as THREE.InstancedBufferAttribute).setX(m.count++, look);
+  }
+  end() { for (const m of this.lods) { m.visible = m.count > 0; if (m.visible) { m.instanceMatrix.needsUpdate = true; m.geometry.attributes.look.needsUpdate = true; } } }
+}
 
 export class FCRoad {
   scene = new THREE.Scene();
@@ -296,7 +311,7 @@ export class FCRoad {
   }
 
   private leafMat(key: string, glow: number) {
-    const m = new THREE.MeshStandardMaterial({ map: this.t[`leaf_${key}`], alphaTest: 0.42, side: THREE.DoubleSide, vertexColors: true, roughness: 0.62 });
+    const m = new THREE.MeshStandardMaterial({ map: this.t[`leaf_${key}`], alphaTest: 0.42, alphaToCoverage: true, side: THREE.DoubleSide, vertexColors: true, roughness: 0.62 });
     m.onBeforeCompile = (s) => {
       s.uniforms.uS = { value: SUN }; s.uniforms.clock = this.clock;
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vWn; uniform float clock;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvWn=normalize(mat3(modelMatrix)*\n#ifdef USE_INSTANCING\nmat3(instanceMatrix)*\n#endif\nnormal); transformed.xz+=vec2(sin(clock*1.7+position.x*1.3+position.y),cos(clock*1.3+position.z*1.1))*.035;");
@@ -334,7 +349,7 @@ export class FCRoad {
     const grow = (a: THREE.Vector3, d: THREE.Vector3, len: number, r: number, depth: number, id: number) => {
       const pts = [a.clone()], dir = d.clone(), n = 5;
       for (let i = 1; i <= n; i++) { dir.add(new THREE.Vector3((R(id + i) - 0.5) * 0.36, (R(id + i + 0.4) - 0.42) * 0.22, (R(id + i + 0.7) - 0.5) * 0.36)).normalize(); pts.push(pts[i - 1].clone().addScaledVector(dir, len / n)); }
-      const curve = new THREE.CatmullRomCurve3(pts), g = new THREE.TubeGeometry(curve, depth === 4 ? 30 : n * 2, r, depth > 2 ? 11 : depth > 0 ? 7 : 5, false), p = g.attributes.position, uv = g.attributes.uv;
+      const curve = new THREE.CatmullRomCurve3(pts), g = new THREE.TubeGeometry(curve, depth === 4 ? 26 : depth > 1 ? n + 2 : 4, r, depth > 2 ? 10 : depth > 1 ? 6 : 4, false), p = g.attributes.position, uv = g.attributes.uv;
       for (let i = 0; i < p.count; i++) { const t = uv.getX(i), c = curve.getPointAt(Math.min(1, t)), k = 1 - 0.42 * t + (depth === 4 ? 0.55 * Math.pow(1 - t, 5) : 0) + 0.06 * Math.sin(uv.getY(i) * 25 + id); p.setXYZ(i, c.x + (p.getX(i) - c.x) * k, c.y + (p.getY(i) - c.y) * k, c.z + (p.getZ(i) - c.z) * k); uv.setXY(i, uv.getY(i) * Math.max(1.2, r * 6.3), t * len); }
       const q = g.toNonIndexed(); q.computeVertexNormals();
       const col = new Float32Array(q.attributes.position.count * 3);
@@ -552,10 +567,17 @@ export class FCRoad {
   private bodies: Record<string, { name: string; look: Look; at: [number, number, number, number?, number?][] }> = {};
   /** Queue one more copy of a sculpted figure. */
   private crowd(name: string, x: number, z: number, a: number, l: Look, y?: number, lean?: number) { const key = name + JSON.stringify(l); (this.bodies[key] ??= { name, look: l, at: [] }).at.push([x, z, a, y, lean]); }
+  private folk: { batch: Batch; list: { m: THREE.Matrix4; look: number }[] }[] = [];
+  private seen = "";
+  /** Sort everyone standing or parked by how close they are: full detail beside the bike, sketches down the road. */
+  private gather(z: number) {
+    const key = `${Math.round(z / 2.5)}:${this.detail.near}:${this.detail.far}`; if (key === this.seen) return; this.seen = key;
+    const far = Math.min(170, this.detail.far); for (const f of this.folk) { f.batch.begin(); for (const q of f.list) { const d = z - q.m.elements[14]; if (d > far) break; if (d > -14) f.batch.put(q.m, q.look, Math.hypot(d, q.m.elements[12])); } f.batch.end(); }
+  }
   private setBodies() {
     const by: Record<string, { m: THREE.Matrix4; look: number }[]> = {}, o = new THREE.Object3D();
     for (const b of Object.values(this.bodies)) { const row = this.palette.row(b.look); for (const [x, z, a, y, lean] of b.at) { o.position.set(x, y ?? ((x > 8.7 && inside(z, EAST)) || (x < -6.15 && inside(z, WEST)) ? 0.185 : 0), z); o.rotation.set(0, a, 0, "YXZ"); o.rotation.z = lean ?? 0; o.updateMatrix(); (by[b.name] ??= []).push({ m: o.matrix.clone(), look: row }); } }
-    for (const [name, list] of Object.entries(by)) this.scatter(sculpt(this.sc, name), this.bodyMat, list.map((q) => q.m), sculpt(this.sc, name, 1), (g, idx) => dress(g, idx.map((i) => list[i].look)));
+    for (const [name, list] of Object.entries(by)) { list.sort((a, b) => b.m.elements[14] - a.m.elements[14]); this.folk.push({ batch: new Batch(this, name, list.length), list }); }
   }
 
   private furniture() {
@@ -713,12 +735,13 @@ export class FCRoad {
     // Keep the shadow box ahead of the camera, moving in whole steps so edges don't crawl
     const cz = Math.round((e.z + d.z * 38) / 2) * 2; this.sun.target.position.set(0, 0, cz); this.sun.position.copy(SUN).multiplyScalar(90).add(this.sun.target.position); this.sun.target.updateMatrixWorld();
     for (const c of this.cells) { const q = Math.max(0, Math.abs(c.z - e.z) - (c.near < 0 && c.far === 260 ? c.r : 0)); const full = c.far === 45 ? this.detail.near : c.far; c.m.visible = c.near < 0 ? q < Math.min(full, this.detail.far) : q >= this.detail.near && q < this.detail.far; }
+    this.gather(e.z);
     const key = `${w}x${h}x${this.detail.samples}`;
     if (key !== this.size) {
       this.size = key; this.composer?.renderTarget1.dispose(); this.composer?.renderTarget2.dispose();
       const c = (this.composer = new EffectComposer(this.r, new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: this.detail.samples, depthTexture: new THREE.DepthTexture(w, h, THREE.FloatType) })));
       c.setPixelRatio(1); c.setSize(w, h); this.shade ??= contactShade(this.camera); this.bloom ??= new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.05, 0.4, 1.6);
-      c.addPass(new RenderPass(this.scene, this.camera)); c.addPass(this.shade); c.addPass(this.bloom); c.addPass(new OutputPass());
+      c.addPass(new RenderPass(this.scene, this.camera)); c.addPass(this.shade); c.addPass(this.bloom); c.addPass(new OutputPass()); c.addPass(new FXAAPass());
     }
     this.shade!.enabled = this.detail.ao; this.composer!.render();
   }

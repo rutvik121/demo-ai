@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import { cityBus, FCRoad, LEN, look, PLACES, rickshaw, ride as machine } from "./fcroad";
-import { dress, PART, sculpt } from "./sculpt";
+import { Batch, cityBus, FCRoad, LEN, look, PLACES, rickshaw, ride as machine } from "./fcroad";
+import { PART } from "./sculpt";
 
 // The race: Cafe Goodluck to the college gate, through moving traffic.
 const START = 1.5, FINISH = PLACES.gate + 11;
@@ -9,23 +9,20 @@ const TOP = 19.4, BOOST = 27.5, EDGE: [number, number] = [-5.35, 5.35];
 const rnd = Math.random;
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 
-/** Many moving copies of a few shapes: detailed up close, light far off. */
+/** Everything that moves, redrawn each frame. */
 class Herd {
-  private kinds: Record<string, { near: THREE.InstancedMesh; far?: THREE.InstancedMesh }> = {};
-  private o = new THREE.Object3D();
+  private kinds: Record<string, Batch> = {}; private plain: Record<string, THREE.InstancedMesh> = {}; private o = new THREE.Object3D();
   constructor(private road: FCRoad) {}
-  add(name: string, cap: number, plain?: THREE.BufferGeometry) {
-    const make = (g: THREE.BufferGeometry, mat: THREE.Material) => { const m = new THREE.InstancedMesh(g, mat, cap); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.count = 0; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.road.scene.add(m); return m; };
-    const body = (lod: number) => { const g = dress(sculpt(this.road.sc, name, lod), new Array(cap).fill(0)); (g.attributes.look as THREE.InstancedBufferAttribute).setUsage(THREE.DynamicDrawUsage); return make(g, this.road.bodyMat); };
-    this.kinds[name] = plain ? { near: make(plain, this.road.paintMat) } : { near: body(0), far: body(1) };
+  add(name: string, cap: number, own?: THREE.BufferGeometry) {
+    if (!own) { this.kinds[name] = new Batch(this.road, name, cap); return; }
+    const m = (this.plain[name] = new THREE.InstancedMesh(own, this.road.paintMat, cap)); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.count = 0; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.road.scene.add(m);
   }
-  begin() { for (const k of Object.values(this.kinds)) { k.near.count = 0; if (k.far) k.far.count = 0; } }
-  put(name: string, x: number, y: number, z: number, yaw: number, lean: number, row: number, dist: number, pitch = 0) {
-    const k = this.kinds[name], m = k.far && dist > this.road.detail.near * 0.55 ? k.far : k.near; if (m.count >= m.instanceMatrix.count) return;
-    const o = this.o; o.position.set(x, y, z); o.rotation.set(pitch, yaw, lean, "YXZ"); o.updateMatrix(); m.setMatrixAt(m.count, o.matrix);
-    if (k.far) (m.geometry.attributes.look as THREE.InstancedBufferAttribute).setX(m.count, row); m.count++;
+  begin() { for (const k of Object.values(this.kinds)) k.begin(); for (const m of Object.values(this.plain)) m.count = 0; }
+  put(name: string, x: number, y: number, z: number, yaw: number, lean: number, row: number, dist: number) {
+    const o = this.o; o.position.set(x, y, z); o.rotation.set(0, yaw, lean, "YXZ"); o.updateMatrix(); const k = this.kinds[name]; if (k) { k.put(o.matrix, row, dist); return; }
+    const m = this.plain[name]; if (m.count < m.instanceMatrix.count) m.setMatrixAt(m.count++, o.matrix);
   }
-  end() { for (const k of Object.values(this.kinds)) for (const m of [k.near, k.far]) if (m) { m.instanceMatrix.needsUpdate = true; if (k.far) m.geometry.attributes.look.needsUpdate = true; } }
+  end() { for (const k of Object.values(this.kinds)) k.end(); for (const m of Object.values(this.plain)) m.instanceMatrix.needsUpdate = true; }
 }
 
 type Kind = "scooter" | "motorcycle" | "car" | "auto" | "bus";
@@ -41,7 +38,7 @@ export class Ride {
   rivals: Rival[] = []; traffic: Mover[] = []; glasses: { x: number; z: number; got: boolean }[] = [];
   place = 1; near = 0; hits = 0; topSpeed = 0; best = 0;
   on: (what: "beep" | "go" | "hit" | "near" | "chai" | "horn" | "done" | "scrape", pan?: number) => void = () => {};
-  private herd: Herd; private cup: THREE.InstancedMesh; private wait = 0; private last = 0; private fov = 56; private cam = new THREE.Vector3(1.15, 1.75, 5.9); private aim = new THREE.Vector3(-0.5, 2, -14);
+  private herd: Herd; private cup: THREE.InstancedMesh; private wait = 0; private last = 0; private fov = 56; cam = new THREE.Vector3(1.15, 1.75, 5.9); private aim = new THREE.Vector3(-0.5, 2, -14);
 
   constructor(public road: FCRoad) {
     const h = (this.herd = new Herd(road));
@@ -146,15 +143,15 @@ export class Ride {
 
   private draw(dt: number) {
     const h = this.herd, R = this.road; h.begin();
-    for (const m of [...this.traffic, ...this.rivals]) { const d = Math.abs(m.z - this.cam.z), y = m.v > 0.5 ? Math.sin(this.t * 17 + m.x * 9) * 0.006 : 0; if (d > 230) continue; const bike = m.kind === "scooter" || m.kind === "motorcycle"; h.put(m.kind, m.x, y, m.z, Math.PI + m.yaw, bike ? m.lean : 0, m.rows[0], d); m.crew.forEach((c, i) => h.put(c, m.x, y, m.z, Math.PI + m.yaw, m.lean, m.rows[i + 1], d)); }
-    for (const w of R.walkers) { const d = Math.abs(w.z - this.cam.z); if (d < 130) h.put(w.name, w.x, R.ground(w.x, w.z), w.z, (w.dir > 0 ? 0 : Math.PI) + w.lean, 0, w.look + 0.25, d); }
+    for (const m of [...this.traffic, ...this.rivals]) { const d = Math.abs(m.z - this.cam.z), y = m.v > 0.5 ? Math.sin(this.t * 17 + m.x * 9) * 0.006 : 0; if (d > 200 || m.z > this.cam.z + 14) continue; const bike = m.kind === "scooter" || m.kind === "motorcycle"; h.put(m.kind, m.x, y, m.z, Math.PI + m.yaw, bike ? m.lean : 0, m.rows[0], d); m.crew.forEach((c, i) => h.put(c, m.x, y, m.z, Math.PI + m.yaw, m.lean, m.rows[i + 1], d)); }
+    for (const w of R.walkers) { const d = Math.abs(w.z - this.cam.z); if (d < 130 && w.z < this.cam.z + 14) h.put(w.name, w.x, R.ground(w.x, w.z), w.z, (w.dir > 0 ? 0 : Math.PI) + w.lean, 0, w.look + 0.25, d); }
     h.end();
     const o = new THREE.Object3D(); let n = 0; for (const g of this.glasses) if (!g.got) { o.position.set(g.x, 0.55 + Math.sin(this.t * 2.6 + g.z) * 0.07, g.z); o.rotation.set(0, this.t * 1.5, 0.12); o.scale.setScalar(1.15); o.updateMatrix(); this.cup.setMatrixAt(n++, o.matrix); } this.cup.count = n; this.cup.instanceMatrix.needsUpdate = true;
     R.rider.position.set(this.x, this.v > 1 ? Math.sin(this.t * 23) * 0.004 : 0, this.z); R.rider.rotation.set(this.boosting ? -0.02 : 0, Math.PI + this.yaw, this.lean, "YXZ");
     // The camera trails the bike, drops and widens with speed
-    const s = this.v / TOP, k = 1 - Math.exp(-dt * 7), back = 4.5 - s * 0.35 + (this.boosting ? 0.5 : 0);
+    const s = this.v / TOP, k = 1 - Math.exp(-dt * 7), back = 5.9 - s * 0.3 + (this.boosting ? 0.6 : 0);
     if (this.phase === "ready") { const a = Math.sin(this.t * 0.22); this.cam.set(1.7 + a * 1.1, 1.55, 5.1); this.aim.set(-0.7, 1.75, -14); }
-    else { this.cam.x += (this.x * 0.86 + 0.25 - this.cam.x) * k; this.cam.y += (1.72 - s * 0.1 - this.cam.y) * k; this.cam.z = this.z + back; this.aim.set(this.x * 0.72, 1.35, this.z - 15); }
+    else { this.cam.x += (this.x * 0.88 - this.cam.x) * k; this.cam.y += (3.25 - this.cam.y) * Math.min(1, dt * 2.6); this.cam.z = this.z + back; this.aim.set(this.x * 0.74, 1.15, this.z - 17); }
     const q = this.shake * this.shake * 0.5; this.fov += (54 + s * 11 + (this.boosting ? 11 : 0) - this.fov) * Math.min(1, dt * 4);
     this.eye = [this.cam.x + (rnd() - 0.5) * q, this.cam.y + (rnd() - 0.5) * q, this.cam.z]; this.look = this.aim.toArray(); R.camera.up.set(Math.sin(this.lean * 0.13), 1, 0);
   }
