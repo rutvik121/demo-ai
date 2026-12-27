@@ -217,11 +217,11 @@ export class FCRoad {
   }
   protected cells: { m: THREE.Object3D; c: THREE.Vector3; z: number; r: number; near: number; far: number }[] = [];
   /** Copies of one shape, split by stretch, with an optional lighter shape for far away. */
-  protected scatter(g: Geo, mat: THREE.Material, at: THREE.Matrix4[], far?: Geo, extra?: (g: Geo, idx: number[]) => Geo) {
+  protected scatter(g: Geo, mat: THREE.Material, at: THREE.Matrix4[], far?: Geo, extra?: (g: Geo, idx: number[]) => Geo, cut = 45) {
     const cells: Record<number, number[]> = {}; at.forEach((m, i) => (cells[Math.floor(m.elements[14] / CELL)] ??= []).push(i));
     for (const idx of Object.values(cells)) for (const [q, lod] of [[g, 0], [far, 1]] as [Geo | undefined, number][]) {
       if (!q) continue; const m = new THREE.InstancedMesh(extra ? extra(q, idx) : q, mat, idx.length); idx.forEach((k, i) => m.setMatrixAt(i, at[k]));
-      this.place(m, lod ? 45 : -1, far && !lod ? 45 : 260);
+      this.place(m, lod ? cut : -1, far && !lod ? cut : 260);
     }
   }
 
@@ -351,9 +351,9 @@ export class FCRoad {
     return m;
   }
 
-  protected forest!: { wood: Geo; leaf: Geo }[]; protected leafM!: THREE.Material;
+  protected forest!: { wood: Geo; leaf: Geo; thin: { wood: Geo; leaf: Geo } }[]; protected leafM!: THREE.Material;
   protected trees() {
-    const kinds = (this.forest = [0, 1, 2].map((k) => this.rainTree(k * 91 + 7))), leafM = (this.leafM = this.leafMat("rain", 1.15));
+    const kinds = (this.forest = [0, 1, 2].map((k) => ({ ...this.rainTree(k * 91 + 7), thin: this.rainTree(k * 91 + 7, true) }))), leafM = (this.leafM = this.leafMat("rain", 1.15));
     const spots: [number, number, number, number, number][] = [];
     // Along both kerbs: these make the tunnel
     for (let i = 0; i < 68 && 10 - i * 13.4 > -this.len - (this.leg.end < -LEN ? 0 : 40); i++) {
@@ -367,23 +367,23 @@ export class FCRoad {
     for (let i = 0; i < 26; i++) spots.push([31 + R(i + 80) * 16, 10 - R(i + 81) * this.len, 1 + R(i + 82) * 0.4, R(i + 83) * 6.28, 0]);
     kinds.forEach((kd, k) => {
       const o = new THREE.Object3D(), at = spots.filter((_, i) => i % 3 === k).map(([px, z, q, a, lean], i) => { o.position.set(px, 0.12, z); o.rotation.set(0, a, lean * 0.05); o.scale.set(q, q * (0.95 + R(i) * 0.15), q); o.updateMatrix(); return o.matrix.clone(); });
-      this.scatter(kd.wood, this.m.bark, at); this.scatter(kd.leaf, leafM, at);
+      this.scatter(kd.wood, this.m.bark, at, kd.thin.wood, undefined, 46); this.scatter(kd.leaf, leafM, at, kd.thin.leaf, undefined, 46);
     });
   }
 
   /** A rain tree: a stout trunk that forks low, long limbs, and a wide flat crown. */
-  protected rainTree(seed: number) {
+  protected rainTree(seed: number, thin = false) {
     const wood: Geo[] = [], tips: { p: THREE.Vector3; r: number }[] = [];
     const grow = (a: THREE.Vector3, d: THREE.Vector3, len: number, r: number, depth: number, id: number) => {
       const pts = [a.clone()], dir = d.clone(), n = 5;
       for (let i = 1; i <= n; i++) { dir.add(new THREE.Vector3((R(id + i) - 0.5) * 0.36, (R(id + i + 0.4) - 0.42) * 0.22, (R(id + i + 0.7) - 0.5) * 0.36)).normalize(); pts.push(pts[i - 1].clone().addScaledVector(dir, len / n)); }
-      const curve = new THREE.CatmullRomCurve3(pts), g = new THREE.TubeGeometry(curve, depth === 4 ? 26 : depth > 1 ? n + 2 : 4, r, depth > 2 ? 10 : depth > 1 ? 6 : 4, false), p = g.attributes.position, uv = g.attributes.uv;
+      const curve = new THREE.CatmullRomCurve3(pts), g = new THREE.TubeGeometry(curve, thin ? (depth === 4 ? 8 : 2) : depth === 4 ? 26 : depth > 1 ? n + 2 : 4, r, thin ? (depth > 2 ? 6 : 3) : depth > 2 ? 10 : depth > 1 ? 6 : 4, false), p = g.attributes.position, uv = g.attributes.uv;
       for (let i = 0; i < p.count; i++) { const t = uv.getX(i), c = curve.getPointAt(Math.min(1, t)), k = 1 - 0.42 * t + (depth === 4 ? 0.55 * Math.pow(1 - t, 5) : 0) + 0.06 * Math.sin(uv.getY(i) * 25 + id); p.setXYZ(i, c.x + (p.getX(i) - c.x) * k, c.y + (p.getY(i) - c.y) * k, c.z + (p.getZ(i) - c.z) * k); uv.setXY(i, uv.getY(i) * Math.max(1.2, r * 6.3), t * len); }
       const q = g.toNonIndexed(); q.computeVertexNormals();
       const col = new Float32Array(q.attributes.position.count * 3);
       for (let i = 0; i < col.length / 3; i++) { const y = q.attributes.position.getY(i); const c = depth === 4 && y < 0.62 ? [4.6, 0.72, 0.42] : depth === 4 && y < 1.22 ? [7.5, 7.8, 8.6] : [1.15, 1.08, 1.0]; col.set(c, i * 3); }
       q.setAttribute("color", new THREE.BufferAttribute(col, 3));
-      wood.push(q);
+      if (!thin || depth) wood.push(q);
       const end = pts[n];
       if (depth <= 1) for (let i = 2; i <= n; i++) tips.push({ p: pts[i], r: depth ? 1.0 : 1.3 });
       if (!depth) return;
@@ -397,7 +397,7 @@ export class FCRoad {
     grow(new THREE.Vector3(0, -0.1, 0), new THREE.Vector3(0.05, 1, 0.03), 3.9, 0.33, 4, seed);
     const c = new THREE.Vector3(); tips.forEach((t) => c.add(t.p)); c.multiplyScalar(1 / tips.length); c.y -= 2.6;
     const cards: { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number }[] = [];
-    tips.forEach((t, i) => { for (let k = 0; k < 13; k++) { const id = i * 9.7 + k * 3.1 + seed; const p = t.p.clone().add(new THREE.Vector3((R(id) - 0.5) * 2 * t.r, (R(id + 0.2) - 0.35) * 0.9, (R(id + 0.5) - 0.5) * 2 * t.r)); const n = p.clone().sub(c).normalize(); cards.push({ p, n, s: 1.05 + R(id + 0.8) * 0.7, tone: 0.34 + 0.42 * R(id + 0.9) + 0.24 * Math.max(0, n.y) }); } });
+    tips.forEach((t, i) => { for (let k = 0; k < 13; k += thin ? 2.6 : 1) { const id = i * 9.7 + k * 3.1 + seed; const p = t.p.clone().add(new THREE.Vector3((R(id) - 0.5) * 2 * t.r, (R(id + 0.2) - 0.35) * 0.9, (R(id + 0.5) - 0.5) * 2 * t.r)); const n = p.clone().sub(c).normalize(); cards.push({ p, n, s: (1.05 + R(id + 0.8) * 0.7) * (thin ? 1.5 : 1), tone: 0.34 + 0.42 * R(id + 0.9) + 0.24 * Math.max(0, n.y) }); } });
     return { wood: mergeGeometries(wood)!, leaf: this.leaves("rain", cards) };
   }
 
@@ -771,7 +771,7 @@ export class FCRoad {
   bake() {
     this.scene.traverse((o) => { const m = o as THREE.Mesh; if (m.material) { for (const q of [m.material].flat()) this.bend.apply(q); m.frustumCulled = false; } });
     this.mode();
-    for (const c of this.cells) c.m.visible = true; for (const f of this.folk) { f.batch.begin(); for (const q of f.list) f.batch.put(q.m, q.look, 40); f.batch.end(); }
+    for (const c of this.cells) c.m.visible = c.near < 0; for (const f of this.folk) { f.batch.begin(); for (const q of f.list) f.batch.put(q.m, q.look, 40); f.batch.end(); }
     this.camera.position.set(0, 400, 400); this.camera.lookAt(0, 900, 800); this.camera.updateMatrixWorld(); this.r.shadowMap.autoUpdate = false; this.r.shadowMap.needsUpdate = true; this.r.setRenderTarget(null); this.r.render(this.scene, this.camera); this.seen = "";
   }
 
@@ -782,7 +782,7 @@ export class FCRoad {
     this.camera.aspect = w / h; this.camera.fov = fov; this.camera.updateProjectionMatrix();
     this.bend.from(eye[2]); this.camera.position.set(...eye); this.camera.lookAt(this.bend.point(new THREE.Vector3(...look)));
     const e = new THREE.Vector3(...eye); this.camera.updateMatrixWorld(); this.view.setFromProjectionMatrix(this.pv.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
-    for (const c of this.cells) { const q = Math.max(0, Math.abs(c.z - e.z) - (c.near < 0 && c.far === 260 ? c.r : 0)); const full = c.far === 45 ? this.detail.near : c.far; c.m.renderOrder = 2 + Math.round(Math.min(300, q)); c.m.visible = c.near < 0 ? q < Math.min(full, this.detail.far) : q >= this.detail.near && q < this.detail.far; if (c.m.visible) { this.ball.center.copy(c.c); this.bend.point(this.ball.center); this.ball.radius = c.r + 2; c.m.visible = this.view.intersectsSphere(this.ball); } }
+    for (const c of this.cells) { const q = Math.max(0, Math.abs(c.z - e.z) - (c.near < 0 && c.far === 260 ? c.r : 0)), near = c.far === 46 || c.near === 46 ? Math.max(62, this.detail.near) : this.detail.near, full = c.far === 45 || c.far === 46 ? near : c.far; c.m.renderOrder = 2 + Math.round(Math.min(300, q)); c.m.visible = c.near < 0 ? q < Math.min(full, this.detail.far) : q >= near && q < this.detail.far; if (c.m.visible) { this.ball.center.copy(c.c); this.bend.point(this.ball.center); this.ball.radius = c.r + 2; c.m.visible = this.view.intersectsSphere(this.ball); } }
     this.gather(e.z);
     this.mode();
     // Plain graphics chips draw straight to the screen; stronger ones get soft contact shade and glow

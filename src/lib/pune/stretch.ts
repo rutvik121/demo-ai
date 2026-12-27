@@ -152,8 +152,8 @@ export class Stretch extends FCRoad {
   private settle() {
     const cells = new Map<string, typeof this.placed>(); for (const p of this.placed) { const k = `${p.k}:${Math.floor(p.m.elements[14] / CELL)}:${Math.abs(p.m.elements[12]) > 28}`; if (!cells.has(k)) cells.set(k, []); cells.get(k)!.push(p); }
     for (const l of cells.values()) for (const [part, g] of Object.entries(this.kits[l[0].k].parts)) { const m = new THREE.InstancedMesh(g, this.m[part], l.length); l.forEach((p, i) => { m.setMatrixAt(i, p.m); if (part === "plaster") m.setColorAt(i, new THREE.Color(p.tint)); }); this.place(m); }
-    this.forest.forEach((kd, k) => { const at = this.wood.filter((_, i) => i % 3 === k); this.scatter(kd.wood, this.m.bark, at); this.scatter(kd.leaf, this.leafM, at); });
-    if (this.buses.length) this.put(cityBus(), this.buses); if (this.autos.length) this.put(rickshaw(), this.autos);
+    this.forest.forEach((kd, k) => { const at = this.wood.filter((_, i) => i % 3 === k); this.scatter(kd.wood, this.m.bark, at, kd.thin.wood, undefined, 46); this.scatter(kd.leaf, this.leafM, at, kd.thin.leaf, undefined, 46); });
+    for (const [g, l] of [[cityBus(), this.buses], [rickshaw(), this.autos]] as [Geo, [number, number, number][]][]) if (l.length) this.scatter(g, this.paintMat, l.map(([x, z, a]) => new THREE.Matrix4().makeRotationY(a).setPosition(x, this.ground(x, z), z)));
   }
 
   // Swargate to Goodluck ----------------------------------------------------
