@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries, toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { ball, box, hull as slab, join, paint, paintedMaterial, wheel } from "./models";
-import { human, limb } from "./people";
+import { human } from "./people";
 import { dress, K, loadSculpts, Palette, PART, sculpt, sculptMaterial, type Look, type Sculpts } from "./sculpt";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
@@ -60,15 +60,19 @@ export class FCRoad {
   private m: Record<string, THREE.Material> = {};
   private batch: Record<string, Geo[]> = {};
   private boards: { text: string; bg: string; fg: string; w: number; h: number; m: THREE.Matrix4 }[] = [];
-  private paintMat!: THREE.MeshStandardMaterial;
-  private palette = new Palette();
-  private bodyMat = sculptMaterial(this.palette);
-  private sc!: Sculpts;
+  paintMat!: THREE.MeshStandardMaterial;
+  readonly palette = new Palette();
+  readonly clock = { value: 0 };
+  readonly bodyMat = sculptMaterial(this.palette, this.clock);
+  sc!: Sculpts;
   private composer?: EffectComposer;
+  /** People out walking; the ride moves them. */
+  walkers: { name: string; x: number; z: number; dir: number; lean: number; look: number }[] = [];
+  detail = { ao: true, samples: 4, far: 260, near: 45 };
   private sun!: THREE.DirectionalLight;
   rider = new THREE.Group();
 
-  constructor(private r: THREE.WebGLRenderer) {
+  constructor(private r: THREE.WebGLRenderer, private shadowSize = 4096) {
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 1.02;
     r.shadowMap.enabled = true;
@@ -92,7 +96,7 @@ export class FCRoad {
     ]);
     this.sky();
     this.materials();
-    this.ground();
+    this.surface();
     this.collegeSide();
     this.shopSide();
     this.lane();
@@ -133,7 +137,7 @@ export class FCRoad {
     const sun = new THREE.DirectionalLight("#ffe3b8", 6.4);
     this.sun = sun;
     sun.castShadow = true;
-    sun.shadow.mapSize.set(4096, 4096);
+    sun.shadow.mapSize.set(this.shadowSize, this.shadowSize);
     Object.assign(sun.shadow.camera, { left: -62, right: 62, top: 50, bottom: -50, near: 10, far: 170 });
     sun.shadow.bias = -0.0003;
     sun.shadow.normalBias = 0.05;
@@ -217,7 +221,7 @@ export class FCRoad {
     this.boards.push({ text, bg, fg, w, h, m: new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0, ry, rz)).setPosition(x, y, z) });
   }
 
-  private ground() {
+  private surface() {
     const road = new THREE.PlaneGeometry(260, LEN * 2.2, 1, 1).rotateX(-Math.PI / 2).translate(0, 0, -LEN * 0.6);
     const m = new THREE.MeshStandardMaterial({ map: this.t.asphalt, normalMap: this.t.asphalt_n, roughness: 0.88 });
     m.normalScale.set(0.9, 0.9);
@@ -294,8 +298,8 @@ export class FCRoad {
   private leafMat(key: string, glow: number) {
     const m = new THREE.MeshStandardMaterial({ map: this.t[`leaf_${key}`], alphaTest: 0.42, side: THREE.DoubleSide, vertexColors: true, roughness: 0.62 });
     m.onBeforeCompile = (s) => {
-      s.uniforms.uS = { value: SUN };
-      s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vWn;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvWn=normalize(mat3(modelMatrix)*\n#ifdef USE_INSTANCING\nmat3(instanceMatrix)*\n#endif\nnormal);");
+      s.uniforms.uS = { value: SUN }; s.uniforms.clock = this.clock;
+      s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vWn; uniform float clock;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvWn=normalize(mat3(modelMatrix)*\n#ifdef USE_INSTANCING\nmat3(instanceMatrix)*\n#endif\nnormal); transformed.xz+=vec2(sin(clock*1.7+position.x*1.3+position.y),cos(clock*1.3+position.z*1.1))*.035;");
       // One normal for both sides, and light that comes through the leaf
       s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vWn; uniform vec3 uS;")
         .replace("#include <normal_fragment_begin>", "vec3 normal=normalize((viewMatrix*vec4(normalize(vWn),0.)).xyz); vec3 nonPerturbedNormal=normal;")
@@ -650,23 +654,20 @@ export class FCRoad {
       if (R(k * 5.3) < 0.94) parked(7.5 + R(k) * 0.3, z, Math.PI / 2 - 0.42 + (R(k + 2) - 0.5) * 0.24, k);
     }
     for (let x = -21; x > -70; x -= 0.9 + R(x) * 0.5) parked(x, 9.4, Math.PI + 0.3, x);
-    const autos: [number, number, number][] = [], lanes = [-3.9, -0.1, 3.7], who = ["ride_m0", "ride_f0", "ride_m1"], back = ["pillion_f0", "pillion_m0", "pillion_f1"];
-    for (let i = 0, z = -13; z > -LEN + 10; i++, z -= 6 + R(i) * 7) {
-      const x = lanes[Math.floor(R(i * 1.9) * 3)] + (R(i + 2) - 0.5) * 1.2, t = R(i * 2.3), a = (R(i + 6) - 0.5) * 0.1;
-      if (Math.abs(z + 606) < 5 || Math.abs(z + 180) < 5) continue;
-      if (t < 0.2) cars[paints[i % 4]].push([x, z, Math.PI + a]); else if (t < 0.42) autos.push([x, z, Math.PI + a * 2]);
-      else { this.crowd("scooter", x, z, Math.PI + a, ride(i * 2 + 1, false), 0); const r = who[i % 3]; this.crowd(r, x, z, Math.PI + a, look(i * 13 + 2, r.includes("_f")), 0); if (R(i + 8) > 0.45) { const p = back[i % 3]; this.crowd(p, x, z, Math.PI + a, look(i * 7 + 5, p.includes("_f")), 0); } }
-    }
     for (const [c, at] of Object.entries(cars)) for (const [x, z, a] of at) this.crowd("car", x, z, a, { ...ride(0, false), [PART.paint]: [c, K.paint], [PART.visor]: ["#1a2226", K.glass] }, 0);
-    this.put(rickshaw(), [...autos, [-4.9, -630, Math.PI], [-4.9, -634, Math.PI], [-4.9, -254, Math.PI], [7.2, -390, Math.PI / 2]]);
-    this.put(cityBus(), [[-3.4, -112, Math.PI], [-3.6, -350, Math.PI], [-4.2, -655, Math.PI]]);
+    this.put(rickshaw(), [[-4.9, -630, Math.PI], [-4.9, -634, Math.PI], [-4.9, -254, Math.PI], [7.2, -390, Math.PI / 2]]);
+    this.put(cityBus(), [[-4.2, -668, Math.PI]]);
   }
 
   private people() {
     type Pose = "walk" | "stand" | "chat" | "phone" | "sit" | "chai";
     const N: Record<Pose, [number, number]> = { walk: [3, 6], stand: [2, 4], chat: [4, 7], phone: [2, 2], sit: [3, 4], chai: [2, 2] };
     let c = 0;
-    const add = (pose: Pose, x: number, z: number, a: number, her = R(c * 2.7 + 1) > 0.5) => { c++; this.crowd(`${pose}_${her ? "f" : "m"}${Math.floor(R(c * 1.37 + 3) * N[pose][her ? 1 : 0])}`, x, z, a, look(Math.floor(R(c * 0.77 + 9) * 40), her), pose === "sit" ? 0 : undefined); };
+    const add = (pose: Pose, x: number, z: number, a: number, her = R(c * 2.7 + 1) > 0.5) => {
+      c++; const name = `${pose}_${her ? "f" : "m"}${Math.floor(R(c * 1.37 + 3) * N[pose][her ? 1 : 0])}`, l = look(Math.floor(R(c * 0.77 + 9) * 40), her);
+      if (pose === "walk") { const dir = Math.cos(a) > 0 ? 1 : -1; this.walkers.push({ name, x, z, dir, lean: Math.max(-0.06, Math.min(0.06, Math.sin(a))), look: this.palette.row(l) }); }
+      else this.crowd(name, x, z, a, l, pose === "sit" ? 0 : undefined);
+    };
     /** Friends in a loose ring, all turned to the middle. */
     const ring = (x: number, z: number, n: number, r = 0.62, pose: Pose = "chat") => { const t0 = R(x + z) * 6; for (let i = 0; i < n; i++) { const t = t0 + (i / n) * 6.283 + (R(z + i) - 0.5) * 0.3; add(i === 1 && n > 3 ? "phone" : i % 3 === 2 ? "stand" : pose, x + Math.cos(t) * r, z + Math.sin(t) * r, Math.atan2(-Math.cos(t), -Math.sin(t)), (i + Math.floor(R(x * 3 + z) * 2)) % 2 === 0); } };
     /** Girls out together, three across. */
@@ -684,7 +685,7 @@ export class FCRoad {
     for (let i = 0; i < 26; i++) add(pick(["stand", "chat", "phone", "chat"], i * 1.7), 9.5 + R(i + 4) * 1.4, VA + 8 - i * 0.6 - R(i) * 0.2, R(i + 8) > 0.5 ? 1.57 + (R(i) - 0.5) : R(i + 2) * 6.28);
     // College gate: classes just out
     for (const [d, n, x] of [[9.5, 5, -9.2], [-9.5, 4, -9], [2.5, 4, -9.6], [-2.6, 3, -9.4], [14, 4, -9.4], [-14, 5, -9.2], [6, 4, 10.4], [-8, 4, 10.6]]) ring(x, GA + d, n, n > 4 ? 0.75 : 0.62); trio(-13.5, GA - 1, 1.5); trio(-17, GA + 1.6, 1.6); pair(-15, GA - 2.6, -1.6);
-    for (const q of [-606, -180]) { pair(-3.7, q, 1.57); trio(0.6, q - 0.4, -1.55); add("walk", 4.3, q + 0.6, 1.6); }
+    for (const q of [-606, -180]) { pair(-6.7, q, 1.57, "chat"); pair(9.1, q - 0.4, -1.57, "chat"); add("stand", 9.2, q + 1.2, -1.5); add("phone", -6.8, q - 1.4, 1.5); }
     // On parked scooters, side on, with friends standing opposite
     const seats = [2.2, -5.1, -11.6, -17.8]; for (let q = -30; q > -LEN + 10; q -= 13 + R(q) * 9) seats.push(q); for (const d of [9, 4.4, -1.8, -7.5]) seats.push(W + d, VA + d);
     for (const z of seats) { if (!inside(z, EAST, 3) || (Math.sin(z * 0.031 + 0.6) > 0.66 && !FRONTS.some((q) => Math.abs(z - q) < 11)) || Math.abs(z + 262) < 5) continue; for (let i = 0; i < 2 + (R(z) > 0.5 ? 1 : 0); i++) add("sit", 7.02 + R(z + i) * 0.08, z + i * 0.7, -Math.PI / 2 + (i ? -0.25 : 0.25), i === 1); if (R(z + 1) > 0.2) pair(6.15, z + 0.4, Math.PI / 2, "chat"); }
@@ -695,8 +696,11 @@ export class FCRoad {
     }
   }
 
+  /** Height of the ground at a spot: footpaths are raised. */
+  ground(x: number, z: number) { return (x > 8.7 && inside(z, EAST)) || (x < -6.15 && inside(z, WEST)) ? 0.185 : 0; }
+
   private me() {
-    for (const [n, l] of [["motorcycle", ride(2, true)], ["moto_m0", { ...look(3), 5: ["#2f5f8c", K.checks], 6: ["#2c3c5e", K.denim], 9: ["#7a2a20", K.cloth], 14: ["#d9d6cd", K.paint] }]] as [string, Look][]) { const x = new THREE.InstancedMesh(dress(sculpt(this.sc, n), [this.palette.row(l)]), this.bodyMat, 1); x.setMatrixAt(0, new THREE.Matrix4()); x.frustumCulled = false; x.castShadow = x.receiveShadow = true; this.rider.add(x); }
+    for (const [n, l] of [["motorcycle", { ...ride(2, true), [PART.stand]: ["#000000", -1] }], ["moto_m0", { ...look(3), 5: ["#2f5f8c", K.checks], 6: ["#2c3c5e", K.denim], 9: ["#7a2a20", K.cloth], 14: ["#d9d6cd", K.paint] }]] as [string, Look][]) { const x = new THREE.InstancedMesh(dress(sculpt(this.sc, n), [this.palette.row(l)]), this.bodyMat, 1); x.setMatrixAt(0, new THREE.Matrix4()); x.frustumCulled = false; x.castShadow = x.receiveShadow = true; this.rider.add(x); }
     this.rider.position.set(0.6, 0, 1.5);
     this.rider.rotation.set(0, Math.PI - 0.05, 0.05);
     this.scene.add(this.rider);
@@ -708,14 +712,19 @@ export class FCRoad {
     const e = new THREE.Vector3(...eye), d = new THREE.Vector3(...look).sub(e).normalize();
     // Keep the shadow box ahead of the camera, moving in whole steps so edges don't crawl
     const cz = Math.round((e.z + d.z * 38) / 2) * 2; this.sun.target.position.set(0, 0, cz); this.sun.position.copy(SUN).multiplyScalar(90).add(this.sun.target.position); this.sun.target.updateMatrixWorld();
-    for (const c of this.cells) { const q = Math.max(0, Math.abs(c.z - e.z) - (c.near < 0 && c.far === 260 ? c.r : 0)); c.m.visible = c.near < 0 ? q < c.far : q >= c.near && q < c.far; }
-    if (!this.composer) {
-      const c = new EffectComposer(this.r, new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(w, h, THREE.FloatType) }));
-      c.setPixelRatio(1); c.setSize(w, h); c.addPass(new RenderPass(this.scene, this.camera));
-      c.addPass(contactShade(this.camera, w, h)); c.addPass(new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.05, 0.4, 1.6)); c.addPass(new OutputPass()); this.composer = c;
+    for (const c of this.cells) { const q = Math.max(0, Math.abs(c.z - e.z) - (c.near < 0 && c.far === 260 ? c.r : 0)); const full = c.far === 45 ? this.detail.near : c.far; c.m.visible = c.near < 0 ? q < Math.min(full, this.detail.far) : q >= this.detail.near && q < this.detail.far; }
+    const key = `${w}x${h}x${this.detail.samples}`;
+    if (key !== this.size) {
+      this.size = key; this.composer?.renderTarget1.dispose(); this.composer?.renderTarget2.dispose();
+      const c = (this.composer = new EffectComposer(this.r, new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: this.detail.samples, depthTexture: new THREE.DepthTexture(w, h, THREE.FloatType) })));
+      c.setPixelRatio(1); c.setSize(w, h); this.shade ??= contactShade(this.camera); this.bloom ??= new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.05, 0.4, 1.6);
+      c.addPass(new RenderPass(this.scene, this.camera)); c.addPass(this.shade); c.addPass(this.bloom); c.addPass(new OutputPass());
     }
-    this.composer.render();
+    this.shade!.enabled = this.detail.ao; this.composer!.render();
   }
+  private size = "";
+  private shade?: ReturnType<typeof contactShade>;
+  bloom?: UnrealBloomPass;
 }
 
 // Vehicles and people face +z.
@@ -723,16 +732,16 @@ export class FCRoad {
 const SHOP: Record<string, number> = { "कॉलेज कॅफे": 1, "DENIM ADDA": 0, "चहा  वडापाव": 1, "मोमोज कॉर्नर": 1, "FOOTWEAR  चप्पल": 2, "पुस्तक घर": 3, "JUNK JEWELLERY": 5, "सँडविच पॉइंट": 1, "T-SHIRTS ₹199": 0, "आईस्क्रीम": 4, "BAGS & BELTS": 5, "झेरॉक्स  XEROX": 3, "रूपाली": 1, ROOPALI: 1, RESTAURANT: 1 };
 
 /** Clothes, skin and hair for one person. */
-function look(n: number, her = false): Look {
+export function look(n: number, her = false): Look {
   const skin = pick(["#94674f", "#a87a5e", "#7a5340", "#b58a6b", "#865c46"], n * 1.3 + 1), top: [string, number] = her ? pick<[string, number]>([["#ece8df", K.cloth], ["#1d1e22", K.cloth], ["#c9808e", K.cloth], ["#8fa88c", K.cloth], ["#a4343a", K.floral], ["#7d9cbc", K.cloth], ["#d8c7a4", K.cloth], ["#5b2f4a", K.cloth], ["#2f4668", K.floral], ["#d0743f", K.cloth], ["#ddd7ca", K.stripes], ["#b7a3c9", K.cloth], ["#7a2430", K.cloth]], n * 2.17 + 5) : pick<[string, number]>([["#d9dcde", K.cloth], ["#2f5d86", K.checks], ["#26272c", K.cloth], ["#c9704a", K.checks], ["#59663e", K.cloth], ["#41597a", K.cloth], ["#b9a58a", K.checks], ["#8a2f3a", K.cloth], ["#ddd6c8", K.stripes], ["#8a8f94", K.cloth], ["#3a4a3c", K.cloth], ["#c79a3c", K.cloth], ["#5c7f96", K.cloth]], n * 2.17 + 5);
   const legs = pick<[string, number]>([["#36486e", K.denim], ["#1f2126", K.cloth], ["#6f86a8", K.denim], ["#7d6c54", K.cloth], ["#27324c", K.denim]], n * 3.7), P = PART;
   return { [P.skin]: [skin, K.skin], [P.lips]: ["#7d463e", K.skin], [P.eye]: ["#d9d4cb", K.glass], [P.iris]: ["#1a100c", K.glass], [P.hair]: [pick(["#15100d", "#1b130f", "#2c1c13", "#3a2316"], her ? n * 1.9 : n % 2), K.hair], [P.top]: top, [P.legs]: legs, [P.shoe]: [pick(["#2a2522", "#d9d5cc", "#6b4229", "#8a2f2a", "#39414c"], n * 5), K.matte], [P.sole]: ["#d8d4cb", K.matte], [P.bag]: [pick(["#23344f", "#5f2320", "#2b2c2f", "#5a5d3a"], n * 7), K.cloth], [P.strap]: ["#1b1b1f", K.matte], [P.scarf]: [pick(["#d9a93c", "#efe6d2", "#b3405a", "#3f7a8a"], n * 9), K.cloth], [P.phone]: ["#0c0d10", K.glass], [P.cup]: ["#b87a45", K.glass], [P.helm]: [pick(["#22252b", "#a9adb2", "#7d1c22", "#23406a"], n * 4), K.paint], [P.visor]: ["#0b0e11", K.glass], [P.beard]: ["#2a1f1a", K.matte], [P.jacket]: pick<[string, number]>([["#4a6388", K.denim], ["#1b1c20", K.cloth], ["#5d5a3e", K.cloth], ["#7c93ad", K.denim], ["#6b3b2a", K.cloth]], n * 6.1) };
 }
-function ride(n: number, moto: boolean): Look {
+export function ride(n: number, moto: boolean): Look {
   const c = moto ? ["#16181b", "#16181b", "#6e141b", "#1b2c4f", "#2a2c30", "#16181b"] : ["#8f9499", "#a9acad", "#2b2d31", "#6b1a22", "#24365c", "#9a9fa3", "#b4b2ab", "#3e4a52", "#7d2b2f"], P = PART;
-  return { [P.paint]: [c[n % c.length], K.paint], [P.trim]: ["#1c1d1f", K.matte], [P.seat]: ["#191819", K.matte], [P.silver]: ["#aeb1b5", K.metal], [P.engine]: ["#4c4f53", K.metal], [P.lamp]: ["#dfe6ea", K.glass], [P.tail]: ["#a8140c", K.lit], [P.amber]: ["#cf6f12", K.matte], [P.plate]: ["#e9e6da", K.matte], [P.tyre]: ["#141416", K.matte], [P.disc]: ["#a0a3a7", K.metal] };
+  return { [P.paint]: [c[n % c.length], K.paint], [P.trim]: ["#1c1d1f", K.matte], [P.seat]: ["#191819", K.matte], [P.silver]: ["#aeb1b5", K.metal], [P.engine]: ["#4c4f53", K.metal], [P.lamp]: ["#dfe6ea", K.glass], [P.tail]: ["#a8140c", K.lit], [P.amber]: ["#cf6f12", K.matte], [P.plate]: ["#e9e6da", K.matte], [P.tyre]: ["#141416", K.matte], [P.disc]: ["#a0a3a7", K.metal], [P.stand]: ["#a0a3a7", K.metal] };
 }
-function rickshaw() {
+export function rickshaw() {
   const K = "#151515", Y = "#e9a514", g: Geo[] = [
     paint(hull([[-1.32, 0.34], [-1.36, 0.92], [-0.42, 0.92], [-0.40, 0.36], [0.34, 0.36], [0.36, 0.60], [0.86, 0.62], [1.05, 0.40], [0.9, 0.3]], 1.24, 0.06), K, 0, 0.3), paint(box(1.29, 0.11, 0.96, 0, 0.96, -0.89), Y, 0, 0.2), paint(hull([[0.72, 0.42], [1.24, 0.46], [1.16, 0.98], [0.86, 1.04], [0.78, 0.9]], 1.02, 0.14, true), Y, 0, 0.35),
     paint(hull([[-1.36, 1.00], [-1.32, 1.52], [-1.05, 1.74], [0.45, 1.76], [0.80, 1.66], [0.78, 1.58], [0.44, 1.66], [-0.38, 1.64], [-0.44, 1.02]], 1.26, 0.08, true), "#1b1c1d"), paint(hull([[0.90, 1.02], [1.0, 1.02], [0.80, 1.60], [0.72, 1.60]], 1.08, 0.02), "#33424a", 0, 1), paint(box(0.9, 0.32, 0.03, 0, 1.34, -1.36), "#2a3338", 0, 0.9),
@@ -742,7 +751,7 @@ function rickshaw() {
   return join(g);
 }
 
-function cityBus() {
+export function cityBus() {
   const c = "#3f9a3a", g: Geo[] = [paint(hull([[-5.6, 0.4], [5.6, 0.4], [5.7, 1.3], [5.5, 2.95], [5.3, 3.08], [-5.5, 3.08], [-5.66, 2.9], [-5.66, 0.5]], 2.5, 0.12), c, 0, 0.35), paint(box(2.53, 0.95, 10.4, 0, 2.05, 0.1), "#161c20", 0, 1), paint(box(2.0, 1.0, 0.05, 0, 2.05, -5.78), "#161c20", 0, 1), paint(box(1.5, 0.28, 0.05, 0, 2.82, -5.76), "#1b1512"), paint(box(1.2, 0.16, 0.06, 0, 2.82, -5.77), "#ff9a1f", 0.9), paint(box(0.6, 0.14, 0.03, 0, 0.72, -5.79), "#e9c22a")];
   for (let i = 0; i < 9; i++) for (const x of [-1.27, 1.27]) g.push(paint(box(0.05, 0.98, 0.1, x, 2.05, -4.6 + i * 1.2), c)); for (const k of [-1, 1]) g.push(paint(box(0.2, 0.42, 0.05, k * 1.05, 1.15, -5.79), "#c0150c", 0.4), ...wheel(0.5, 0.3, k * 1.12, 3.5), ...wheel(0.5, 0.3, k * 1.12, -3.2));
   return join(g);

@@ -6,9 +6,11 @@ export type Sculpts = { meta: Record<string, Lod[]>; bin: ArrayBuffer };
 /** How a surface behaves: see the shader below. */
 export const K = { skin: 0, cloth: 1, denim: 2, hair: 3, matte: 4, paint: 5, metal: 6, glass: 7, lit: 8, floral: 9, checks: 10, stripes: 11 } as const;
 export type Look = Record<number, [string, number]>;
-export const PART = { skin: 0, lips: 1, eye: 2, iris: 3, hair: 4, top: 5, legs: 6, shoe: 7, sole: 8, bag: 9, strap: 10, scarf: 11, phone: 12, cup: 13, helm: 14, visor: 15, beard: 16, jacket: 17, paint: 20, trim: 21, seat: 22, silver: 23, engine: 24, lamp: 25, tail: 26, amber: 27, plate: 28, tyre: 29, disc: 30 } as const;
+export const PART = { skin: 0, lips: 1, eye: 2, iris: 3, hair: 4, top: 5, legs: 6, shoe: 7, sole: 8, bag: 9, strap: 10, scarf: 11, phone: 12, cup: 13, helm: 14, visor: 15, beard: 16, jacket: 17, paint: 20, trim: 21, seat: 22, silver: 23, engine: 24, lamp: 25, tail: 26, amber: 27, plate: 28, tyre: 29, disc: 30, stand: 31 } as const;
 
 export async function loadSculpts(locate: (f: string) => string): Promise<Sculpts> {
+  // A one-file build carries the figures inside the page
+  const own = (globalThis as { __fc?: { models: () => Promise<Sculpts> } }).__fc; if (own) return own.models();
   const [meta, bin] = await Promise.all([fetch(locate("models.json")).then((r) => r.json()), fetch(locate("models.bin")).then((r) => r.arrayBuffer())]);
   return { meta, bin };
 }
@@ -39,11 +41,11 @@ export function dress(g: THREE.BufferGeometry, rows: number[]) {
   n.setAttribute("look", new THREE.InstancedBufferAttribute(new Float32Array(rows), 1)); return n;
 }
 
-export function sculptMaterial(pal: Palette) {
+export function sculptMaterial(pal: Palette, clock = { value: 0 }) {
   const m = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0 });
   m.onBeforeCompile = (s) => {
-    s.uniforms.pal = { value: pal.texture };
-    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute float part; attribute float look; uniform sampler2D pal; flat varying vec3 vC; flat varying float vK; varying vec3 vO; varying vec3 vN;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvec4 pk=texelFetch(pal,ivec2(int(part+.5),int(look+.5)),0); vK=pk.a; vC=pk.rgb; vO=position; vN=normal;");
+    s.uniforms.pal = { value: pal.texture }; s.uniforms.clock = clock;
+    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute float part; attribute float look; uniform sampler2D pal; uniform float clock; flat varying vec3 vC; flat varying float vK; varying vec3 vO; varying vec3 vN;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvec4 pk=texelFetch(pal,ivec2(int(part+.5),int(look+.01)),0); vK=pk.a; vC=pk.rgb;\n        float ph=instanceMatrix[3].x*3.1+look*1.7;\n        // Walkers: the baked stride opens and closes; everyone else shifts their weight a little\n        if(fract(look+.01)>.2){ float q=clock*5.2+look*9., c=cos(q), leg=smoothstep(1.02,.8,position.y), arm=smoothstep(.17,.23,abs(position.x))*smoothstep(1.4,1.2,position.y); transformed.z*=mix(1.,c,max(leg,arm)); transformed.y+=leg*.0+.018*abs(sin(q))+leg*smoothstep(.5,.0,position.y)*.07*max(sin(q)*sign(position.x),0.); }\n        else if(part<19.5){ float up=max(position.y-.85,0.); transformed.x+=sin(clock*1.1+ph)*.022*up; transformed.z+=sin(clock*.8+ph*1.7)*.016*up; }\n        if(pk.a<-.5) transformed=vec3(0.); vO=position; vN=normal;");
     s.fragmentShader = s.fragmentShader.replace("#include <common>", /* glsl */ `#include <common>
       flat varying vec3 vC; flat varying float vK; varying vec3 vO; varying vec3 vN;
       float h3(vec3 p){p=fract(p*vec3(.1031,.1030,.0973));p+=dot(p,p.yxz+33.33);return fract((p.x+p.y)*p.z);}

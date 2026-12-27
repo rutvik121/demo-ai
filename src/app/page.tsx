@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 const labs = [
+  { href: "/lab/fc-road", name: "FC Road", note: "Bike race from Cafe Goodluck to the college gate" },
   { href: "/lab/window", name: "Baori", note: "Stepwell behind the screen, seen with head tracking" },
   { href: "/lab/compare", name: "Taste Skill or Unslop", note: "One product, three pages" },
   { href: "/lab/three", name: "Three.js", note: "3D scene through React Three Fiber" },
