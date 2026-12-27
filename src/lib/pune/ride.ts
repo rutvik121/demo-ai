@@ -12,17 +12,23 @@ const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 /** Everything that moves, redrawn each frame. */
 class Herd {
   private kinds: Record<string, Batch> = {}; private plain: Record<string, THREE.InstancedMesh> = {}; private o = new THREE.Object3D();
-  constructor(private road: FCRoad) {}
+  private pool: THREE.InstancedMesh;
+  constructor(private road: FCRoad) {
+    // Soft shade under whatever moves
+    const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d")!, q = g.createRadialGradient(32, 32, 4, 32, 32, 32); q.addColorStop(0, "rgba(0,0,0,.78)"); q.addColorStop(0.55, "rgba(0,0,0,.5)"); q.addColorStop(1, "rgba(0,0,0,0)"); g.fillStyle = q; g.fillRect(0, 0, 64, 64);
+    this.pool = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, color: "#101418" }), 130); this.pool.frustumCulled = false; this.pool.renderOrder = 1; road.scene.add(this.pool);
+  }
+  shade(x: number, y: number, z: number, w: number, l: number, yaw: number) { if (this.pool.count >= 130) return; const o = this.o; o.position.set(x + 0.16, y + 0.014, z - 0.08); o.rotation.set(0, yaw, 0); o.scale.set(w, 1, l); o.updateMatrix(); o.scale.set(1, 1, 1); this.pool.setMatrixAt(this.pool.count++, o.matrix); }
   add(name: string, cap: number, own?: THREE.BufferGeometry) {
     if (!own) { this.kinds[name] = new Batch(this.road, name, cap); return; }
-    const m = (this.plain[name] = new THREE.InstancedMesh(own, this.road.paintMat, cap)); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.count = 0; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.road.scene.add(m);
+    const m = (this.plain[name] = new THREE.InstancedMesh(own, this.road.paintMat, cap)); m.receiveShadow = true; m.frustumCulled = false; m.count = 0; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.road.scene.add(m);
   }
-  begin() { for (const k of Object.values(this.kinds)) k.begin(); for (const m of Object.values(this.plain)) m.count = 0; }
+  begin() { for (const k of Object.values(this.kinds)) k.begin(); for (const m of Object.values(this.plain)) m.count = 0; this.pool.count = 0; }
   put(name: string, x: number, y: number, z: number, yaw: number, lean: number, row: number, dist: number) {
     const o = this.o; o.position.set(x, y, z); o.rotation.set(0, yaw, lean, "YXZ"); o.updateMatrix(); const k = this.kinds[name]; if (k) { k.put(o.matrix, row, dist); return; }
     const m = this.plain[name]; if (m.count < m.instanceMatrix.count) m.setMatrixAt(m.count++, o.matrix);
   }
-  end() { for (const k of Object.values(this.kinds)) k.end(); for (const m of Object.values(this.plain)) m.instanceMatrix.needsUpdate = true; }
+  end() { for (const k of Object.values(this.kinds)) k.end(); for (const m of Object.values(this.plain)) m.instanceMatrix.needsUpdate = true; this.pool.instanceMatrix.needsUpdate = true; }
 }
 
 type Kind = "scooter" | "motorcycle" | "car" | "auto" | "bus";
@@ -48,7 +54,7 @@ export class Ride {
     // Cutting chai: a small ribbed glass, drawn large enough to steer for
     const glass = new THREE.LatheGeometry([[0, 0], [0.12, 0], [0.13, 0.05], [0.165, 0.3], [0.168, 0.305], [0.185, 0.42], [0.175, 0.42], [0.158, 0.3], [0, 0.3]].map(([a, b]) => new THREE.Vector2(a, b)), 10), tint = new Float32Array(glass.attributes.position.count * 3);
     for (let i = 0; i < tint.length / 3; i++) tint.set(glass.attributes.position.getY(i) > 0.302 ? [0.85, 0.9, 0.88] : [0.62, 0.27, 0.07], i * 3); glass.setAttribute("color", new THREE.BufferAttribute(tint, 3));
-    this.cup = new THREE.InstancedMesh(glass, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.1, side: THREE.DoubleSide, emissive: "#7a3a0c", emissiveIntensity: 0.4 }), 10); this.cup.frustumCulled = false; this.cup.castShadow = true; road.scene.add(this.cup);
+    this.cup = new THREE.InstancedMesh(glass, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.1, side: THREE.DoubleSide, emissive: "#7a3a0c", emissiveIntensity: 0.4 }), 10); this.cup.frustumCulled = false; road.scene.add(this.cup);
     this.reset();
   }
 
@@ -116,7 +122,7 @@ export class Ride {
         // Side by side and too close: the one behind drops back, both ease apart
         const side = w + SIZE[o.kind][0] + 0.12 - Math.abs(o.x - m.x), along = l + SIZE[o.kind][1] - Math.abs(o.z - m.z); if (side > 0 && along > 0) { if (m.z >= o.z) want = Math.min(want, o.v * 0.6); if (m.kind !== "bus") { const s = m.x >= o.x ? 1 : -1; m.x = clamp(m.x + s * Math.min(side, 1.6 * dt), -4.8, 4.7); m.lane = m.x; } } }
       m.v += clamp(want - m.v, -7 * dt, 3 * dt); const dx = clamp(m.lane - m.x, -1.5, 1.5) * Math.min(1, m.v / 5); m.x += dx * dt; m.z -= m.v * dt; m.yaw += (-dx * 0.09 - m.yaw) * Math.min(1, dt * 5); m.lean = m.kind === "scooter" ? dx * 0.13 : 0;
-      if (m.z > this.z + 24) Object.assign(m, this.free(() => this.z - 150 - rnd() * 50, m)); else if (m.z < this.z - 215) Object.assign(m, this.spawn(this.z + 20));
+      if (m.z > this.z + 24) Object.assign(m, this.free(() => this.z - 150 - rnd() * 50, m)); else if (m.z < this.z - 215) Object.assign(m, this.phase === "race" ? this.free(() => this.z + 20, m) : this.free(() => this.z - 30 - rnd() * 60, m));
       const ax = Math.abs(m.x - this.x), az = Math.abs(m.z - this.z);
       if (this.phase === "race") {
         if (ax < w + 0.32 && az < l + 0.9) { if (m.bump <= 0) { m.bump = 1.4; const rear = this.z > m.z + l * 0.5; m.v += 1.5; this.crash(m.x); if (rear) { this.v = Math.min(this.v, m.v * 0.8); this.z = Math.max(this.z, m.z + l + 0.95); } } }
@@ -143,9 +149,9 @@ export class Ride {
 
   private draw(dt: number) {
     const h = this.herd, R = this.road; h.begin();
-    for (const m of [...this.traffic, ...this.rivals]) { const d = Math.abs(m.z - this.cam.z), y = m.v > 0.5 ? Math.sin(this.t * 17 + m.x * 9) * 0.006 : 0; if (d > 200 || m.z > this.cam.z + 14) continue; const bike = m.kind === "scooter" || m.kind === "motorcycle"; h.put(m.kind, m.x, y, m.z, Math.PI + m.yaw, bike ? m.lean : 0, m.rows[0], d); m.crew.forEach((c, i) => h.put(c, m.x, y, m.z, Math.PI + m.yaw, m.lean, m.rows[i + 1], d)); }
-    for (const w of R.walkers) { const d = Math.abs(w.z - this.cam.z); if (d < 130 && w.z < this.cam.z + 14) h.put(w.name, w.x, R.ground(w.x, w.z), w.z, (w.dir > 0 ? 0 : Math.PI) + w.lean, 0, w.look + 0.25, d); }
-    h.end();
+    for (const m of [...this.traffic, ...this.rivals]) { const d = Math.abs(m.z - this.cam.z), y = m.v > 0.5 ? Math.sin(this.t * 17 + m.x * 9) * 0.006 : 0; if (d > 200 || m.z > this.cam.z + 14) continue; const bike = m.kind === "scooter" || m.kind === "motorcycle"; const [hw, hl] = SIZE[m.kind]; if (d < 90) h.shade(m.x, 0, m.z, hw * (bike ? 2.7 : 2.5), hl * 2.45, m.yaw); h.put(m.kind, m.x, y, m.z, Math.PI + m.yaw, bike ? m.lean : 0, m.rows[0], d); m.crew.forEach((c, i) => h.put(c, m.x, y, m.z, Math.PI + m.yaw, m.lean, m.rows[i + 1], d)); }
+    for (const w of R.walkers) { const d = Math.abs(w.z - this.cam.z); if (d < 130 && w.z < this.cam.z + 14) { if (d < 40) h.shade(w.x, R.ground(w.x, w.z), w.z, 0.75, 0.75, 0); h.put(w.name, w.x, R.ground(w.x, w.z), w.z, (w.dir > 0 ? 0 : Math.PI) + w.lean, 0, w.look + 0.25, d); } }
+    h.shade(this.x, 0, this.z, 1.15, 2.4, this.yaw); h.end();
     const o = new THREE.Object3D(); let n = 0; for (const g of this.glasses) if (!g.got) { o.position.set(g.x, 0.55 + Math.sin(this.t * 2.6 + g.z) * 0.07, g.z); o.rotation.set(0, this.t * 1.5, 0.12); o.scale.setScalar(1.15); o.updateMatrix(); this.cup.setMatrixAt(n++, o.matrix); } this.cup.count = n; this.cup.instanceMatrix.needsUpdate = true;
     R.rider.position.set(this.x, this.v > 1 ? Math.sin(this.t * 23) * 0.004 : 0, this.z); R.rider.rotation.set(this.boosting ? -0.02 : 0, Math.PI + this.yaw, this.lean, "YXZ");
     // The camera trails the bike, drops and widens with speed

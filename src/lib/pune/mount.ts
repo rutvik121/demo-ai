@@ -43,13 +43,18 @@ export function mountRide(root: HTMLElement, locate: (f: string) => string) {
   const tell = (t: string, ms = 900, big = false) => { say.textContent = t; say.className = `say up${big ? " big" : ""}`; clearTimeout(sayT); sayT = window.setTimeout(() => say.classList.remove("up"), ms); };
 
   let r: THREE.WebGLRenderer;
-  try { r = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" }); } catch { go.textContent = "This browser can't show 3D"; return () => {}; }
+  try { r = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" }); } catch { go.textContent = "This browser can't show 3D"; return () => {}; }
   r.setPixelRatio(1); r.shadowMap.autoUpdate = false;
-  const road = new FCRoad(r, touch ? 2048 : 4096);
+  // Built-in graphics go straight to the light way of drawing, so only one version has to be prepared
+  const info = r.getContext().getExtension("WEBGL_debug_renderer_info"), chip = info ? String(r.getContext().getParameter(info.UNMASKED_RENDERER_WEBGL)) : "", modest = location.hash === "#lite" || touch || (/Intel|Radeon(\(TM\))? Graphics|Mali|Adreno|PowerVR|SwiftShader|llvmpipe|Basic Render/i.test(chip) && !/Arc/i.test(chip));
+  const road = new FCRoad(r, Math.min(touch ? 8192 : 16384, r.capabilities.maxTextureSize), modest);
   // Start sharp, then settle at whatever this machine can hold
-  const dpr = Math.min(devicePixelRatio || 1, 1.75), steps = [{ s: dpr, samples: 4, ao: true, far: 260, near: 45, sh: 2 }, { s: Math.min(dpr, 1.25), samples: 4, ao: true, far: 240, near: 40, sh: 3 }, { s: 1, samples: 4, ao: false, far: 210, near: 36, sh: 4 }, { s: 0.85, samples: 4, ao: false, far: 180, near: 26, sh: 6 }, { s: 0.7, samples: 2, ao: false, far: 150, near: 16, sh: 9 }];
-  let level = touch ? 2 : 1, cost = 0, W = 0, H = 0;
-  const fit = () => { const g = steps[level]; W = Math.max(2, Math.round(box.clientWidth * g.s)); H = Math.max(2, Math.round(box.clientHeight * g.s)); r.setSize(W, H, false); Object.assign(road.detail, { ao: g.ao, samples: g.samples, far: g.far, near: g.near }); };
+  const dpr = Math.min(devicePixelRatio || 1, 1.75), F = { ao: false, samples: 4, lite: true };
+  const steps = [{ s: dpr, samples: 4, ao: true, lite: false, far: 260, near: 45 }, { s: Math.min(dpr, 1.2), samples: 4, ao: true, lite: false, far: 240, near: 40 }, { ...F, s: Math.min(dpr, 1.5), far: 220, near: 36 }, { ...F, s: Math.min(dpr, 1.2), far: 190, near: 28 }, { ...F, s: 1, far: 140, near: 18 }, { ...F, s: 0.8, far: 115, near: 12 }];
+  // A steady 40 or so beats a blurry 60 on the last rungs
+  const enough = () => (level === 4 ? 31 : level === 3 ? 25 : 15);
+  let level = modest ? 3 : 1, cost = 0, W = 0, H = 0;
+  const fit = () => { const g = steps[level]; W = Math.max(2, Math.round(box.clientWidth * g.s)); H = Math.max(2, Math.round(box.clientHeight * g.s)); r.setSize(W, H, false); Object.assign(road.detail, g); };
   const ro = new ResizeObserver(fit); ro.observe(box); fit();
 
   const map = q<HTMLCanvasElement>(".map canvas"), where = q(".map span"), stops = [1.5, PLACES.wadeshwar, PLACES.roopali, PLACES.vaishali];
@@ -68,7 +73,7 @@ export function mountRide(root: HTMLElement, locate: (f: string) => string) {
   const KEYS: Record<string, keyof Ride["input"]> = { ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right", ArrowUp: "go", KeyW: "go", ArrowDown: "brake", KeyS: "brake", Space: "boost", ShiftLeft: "boost" };
   const key = (e: KeyboardEvent, on: number) => {
     if (e.ctrlKey || e.metaKey || e.altKey || !ride) return; const k = KEYS[e.code], live = ride.phase === "race" || ride.phase === "count";
-    if (k) { if (live) e.preventDefault(); if (live || !on) ride.input[k] = on; } else if (on && !e.repeat && e.code === "KeyF") fps.hidden = !fps.hidden; else if (on && !e.repeat && e.code === "KeyM") snd.click(); else if (on && !e.repeat && e.code === "KeyH" && live) sound.play("own");
+    if (k) { if (live) e.preventDefault(); if (live || !on) ride.input[k] = on; } else if (on && !e.repeat && e.code === "KeyF") fps.hidden = !fps.hidden; else if (on && !e.repeat && e.code === "KeyB" && !fps.hidden) bench(); else if (on && !e.repeat && e.code === "KeyM") snd.click(); else if (on && !e.repeat && e.code === "KeyH" && live) sound.play("own");
   };
   const kd = (e: KeyboardEvent) => key(e, 1), ku = (e: KeyboardEvent) => key(e, 0), clear = () => { if (ride) Object.assign(ride.input, { left: 0, right: 0, go: touch ? 1 : 0, brake: 0, boost: 0 }); };
   const vis = () => { clear(); if (document.hidden) sound.quiet(); else if (ride && ride.phase !== "ready") sound.start(); };
@@ -76,15 +81,25 @@ export function mountRide(root: HTMLElement, locate: (f: string) => string) {
   for (const b of root.querySelectorAll<HTMLButtonElement>(".pads button")) { const k = b.dataset.k as keyof Ride["input"], set = (v: number) => (e: PointerEvent) => { e.preventDefault(); if (v) b.setPointerCapture(e.pointerId); if (ride) ride.input[k] = v; }; b.onpointerdown = set(1); b.onpointerup = b.onpointercancel = set(0); b.oncontextmenu = (e) => e.preventDefault(); }
 
   // Time a few finished frames, so the first ride already runs at a level this machine can hold
-  const px = new Uint8Array(4), gl = r.getContext(), timed = () => { r.shadowMap.needsUpdate = true; gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const t = performance.now(); for (let i = 0; i < 3; i++) { r.shadowMap.needsUpdate = i % 2 === 0; ride!.paint(W, H); } gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return (performance.now() - t) / 3; };
-  const trial = () => { timed(); cost = timed(); if (location.hash === "#top") { level = 0; fit(); return; } if (cost < 8.5) { if (!touch) { level = 0; fit(); cost = timed(); if (cost > 14) level = 1; } } else while (cost > 15 && level < steps.length - 1) { level++; fit(); timed(); cost = timed(); } fit(); };
+  const px = new Uint8Array(4), gl = r.getContext(), timed = () => { gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const t = performance.now(); for (let i = 0; i < 3; i++) ride!.paint(W, H); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return (performance.now() - t) / 3; };
+  const trial = () => { timed(); cost = timed(); if (location.hash === "#top" || location.hash === "#lite") { level = location.hash === "#top" ? 0 : 3; fit(); return; } if (cost < 8.5) { if (modest) level = 2; else { level = 0; fit(); cost = timed(); if (cost > 14) level = 1; } } else while (cost > enough() && level < steps.length - 1) { level++; fit(); timed(); cost = timed(); } fit(); };
+  // For tuning: time the picture with one thing left out at a time (press F, then B)
+  const bench = () => {
+    const ext = gl.getExtension("WEBGL_debug_renderer_info"), out: string[] = [`${ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "GPU"} ${W}x${H}`], one = () => { let t = 0; for (let k = 0; k < 2; k++) { gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const a = performance.now(); for (let i = 0; i < 4; i++) ride!.paint(W, H); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); t = (performance.now() - a) / 4; } return t.toFixed(1); };
+    const sort = (m: THREE.Mesh) => { const q = m.material as THREE.Material; return q.alphaTest > 0 ? "leaf" : m.geometry.attributes.part ? "bodies" : (m as THREE.InstancedMesh).isInstancedMesh ? "wood" : "static"; };
+    out.push(`all ${one()}`);
+    for (const k of ["leaf", "bodies", "wood", "static"]) { const hid: THREE.Mesh[] = []; road.scene.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.layers.mask === 1 && sort(m) === k) { m.layers.set(3); hid.push(m); } }); out.push(`no ${k} ${one()}`); hid.forEach((m) => m.layers.set(0)); }
+    if (road.bloom) { road.bloom.enabled = false; out.push(`no bloom ${one()}`); road.bloom.enabled = true; }
+    const lv = level; for (let i = 0; i < steps.length; i++) { level = i; fit(); one(); out.push(`level ${6 - i} (${W}x${H}): ${one()}`); } level = lv; fit();
+    const n = ride!.road.scene, c0 = performance.now(); for (let i = 0; i < 20; i++) ride!.step(0.001); out.push(`logic ${((performance.now() - c0) / 20).toFixed(2)}`, `objects ${n.children.length}`); fps.innerText = out.join("\n"); fps.dataset.keep = "1";
+  };
   let last = 0, frame = 0, slow = 0, quick = 0, settle = 0, avg = 16;
   const loop = (now: number) => {
     raf = requestAnimationFrame(loop); if (!ride) return; const ms = now - last; last = now; const dt = Math.min(0.05, ms / 1000); ride.step(dt); if (calm) ride.shake = 0;
-    if (frame++ % steps[level].sh === 0) r.shadowMap.needsUpdate = true; ride.paint(W, H);
-    avg += (ms - avg) * 0.05; if (!fps.hidden && frame % 15 === 0) fps.textContent = `${Math.round(1000 / avg)} frames a second. Quality ${5 - level} of 5, ${timed().toFixed(1)} ms a frame`;
+    frame++; ride.paint(W, H);
+    avg += (ms - avg) * 0.05; if (!fps.hidden && !fps.dataset.keep && frame % 15 === 0) fps.textContent = `${Math.round(1000 / avg)} frames a second. Quality ${6 - level} of 6, ${timed().toFixed(1)} ms a frame`;
     // Judge speed over half-second runs, ignoring hiccups while things first load
-    if (++settle > 40 && ms < 400) { if (ms > 23) slow++; else quick++; if (slow + quick >= 30) { if (slow > 17 && level < steps.length - 1) { level++; settle = 0; fit(); } slow = quick = 0; } }
+    if (++settle > 40 && ms < 400) { if (ms > (level >= 3 ? 35 : 21)) slow++; else quick++; if (slow + quick >= 30) { if (slow > 17 && level < steps.length - 1) { level++; settle = 0; fit(); } slow = quick = 0; } }
     if (!box.classList.contains("on")) { if (ride.phase === "done") sound.set(ride.v, 19.4, false, false); return; }
     spd.textContent = String(Math.round(ride.v * 3.6)); plc.textContent = ["", "1st", "2nd", "3rd", "4th", "5th"][ride.place]; tm.textContent = clock(ride.time); tea.style.transform = `scaleX(${ride.fuel})`;
     if (frame % 2 === 0) { const n = drawMap(map, ride); where.innerHTML = `${n.name}<small>${n.metres} m</small>`; }
@@ -96,7 +111,7 @@ export function mountRide(root: HTMLElement, locate: (f: string) => string) {
   void Promise.all([document.fonts.load('800 88px "Baloo 2"', "A"), document.fonts.load('800 88px "Baloo 2"', "अ")]).catch(() => {}).then(() => road.load(locate)).then(() => {
     if (off) return; const me = (ride = new Ride(road));
     me.on = (w, pan) => { sound.play(w, pan); if (w === "beep") tell(String(3 - beeps++ % 3), 800, true); else if (w === "go") { beeps = 0; tell("चला!", 800, true); } else if (w === "near") tell("Close one!", 600); else if (w === "chai") tell("Cutting chai!", 800); else if (w === "hit") tell("Oye, bagh ki!", 900); else if (w === "done") setTimeout(finish, 1500); };
-    me.step(0.016); r.shadowMap.needsUpdate = true; me.paint(W, H); trial(); go.disabled = false; go.textContent = "Start ride"; last = performance.now(); raf = requestAnimationFrame(loop); (window as unknown as { __ride?: Ride }).__ride = me;
+    road.bake(); me.step(0.016); me.paint(W, H); trial(); go.disabled = false; go.textContent = "Start ride"; last = performance.now(); raf = requestAnimationFrame(loop); (window as unknown as { __ride?: Ride }).__ride = me;
   }).catch((e) => { console.error(e); go.textContent = "The street didn't load. Reload to try again"; });
   let beeps = 0;
 

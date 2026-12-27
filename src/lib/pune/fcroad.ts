@@ -58,7 +58,7 @@ const cube = (w: number, h: number, d: number, x: number, y: number, z: number) 
 export class Batch {
   private lods: THREE.InstancedMesh[];
   constructor(private road: FCRoad, name: string, cap: number) {
-    this.lods = [0, 1, 2].map((l) => { const n = l ? cap : Math.min(cap, 40), g = dress(sculpt(road.sc, name, l), new Array(n).fill(0)), m = new THREE.InstancedMesh(g, road.bodyMat, n); (g.attributes.look as THREE.InstancedBufferAttribute).setUsage(THREE.DynamicDrawUsage); m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.count = 0; m.visible = false; road.scene.add(m); return m; });
+    this.lods = [0, 1, 2].map((l) => { const n = l ? cap : Math.min(cap, 40), g = dress(sculpt(road.sc, name, l), new Array(n).fill(0)), m = new THREE.InstancedMesh(g, road.bodyMat, n); (g.attributes.look as THREE.InstancedBufferAttribute).setUsage(THREE.DynamicDrawUsage); m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.count = 0; m.visible = false; m.renderOrder = [1, 14, 48][l]; road.scene.add(m); return m; });
   }
   begin() { for (const m of this.lods) m.count = 0; }
   put(at: THREE.Matrix4, look: number, d: number) {
@@ -78,16 +78,24 @@ export class FCRoad {
   paintMat!: THREE.MeshStandardMaterial;
   readonly palette = new Palette();
   readonly clock = { value: 0 };
-  readonly bodyMat = sculptMaterial(this.palette, this.clock);
+  readonly bodyMat: THREE.Material;
   sc!: Sculpts;
   private composer?: EffectComposer;
   /** People out walking; the ride moves them. */
   walkers: { name: string; x: number; z: number; dir: number; lean: number; look: number }[] = [];
-  detail = { ao: true, samples: 4, far: 260, near: 45 };
-  private sun!: THREE.DirectionalLight;
+  detail = { ao: true, samples: 4, far: 260, near: 45, lite: false };
+  private env!: THREE.Texture;
+  /** A lit surface. Plain chips get simple shading; the rest get the full physical model. */
+  private matt(p: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial {
+    if (!this.plain) return new THREE.MeshStandardMaterial(p);
+    const q: Record<string, unknown> = { ...p }; for (const k of ["roughness", "metalness", "envMapIntensity", "envMap"]) delete q[k];
+    return new THREE.MeshLambertMaterial(q as THREE.MeshLambertMaterialParameters) as unknown as THREE.MeshStandardMaterial;
+  }
+  private fill!: THREE.HemisphereLight;
   rider = new THREE.Group();
 
-  constructor(private r: THREE.WebGLRenderer, private shadowSize = 4096) {
+  constructor(private r: THREE.WebGLRenderer, private shadowLength = 16384, readonly plain = false) {
+    this.bodyMat = sculptMaterial(this.palette, this.clock, plain);
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 1.02;
     r.shadowMap.enabled = true;
@@ -128,7 +136,7 @@ export class FCRoad {
   private sky() {
     const dome = new THREE.Mesh(new THREE.SphereGeometry(700, 32, 20), new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { s: { value: SUN } },
-      vertexShader: "varying vec3 d;void main(){d=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
+      vertexShader: "varying vec3 d;void main(){d=position;gl_Position=(projectionMatrix*modelViewMatrix*vec4(position,1.)).xyww;}",
       fragmentShader: `varying vec3 d;uniform vec3 s; float h(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);} float n(vec2 x){vec2 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
         void main(){vec3 v=normalize(d);float y=max(v.y,0.);vec3 c=mix(vec3(1.0,.90,.74),vec3(.14,.36,.84),pow(y,.45));float g=max(dot(v,s),0.);c+=vec3(1.,.82,.55)*(pow(g,7.)*.42+pow(g,90.)*1.6);
         vec2 p=v.xz/(y+.2)*1.3;float f=n(p)*.5+n(p*2.1)*.27+n(p*4.3)*.15+n(p*9.)*.08;c=mix(c,vec3(1.12,1.06,.98),smoothstep(.55,.80,f)*.55*smoothstep(.02,.2,y));gl_FragColor=vec4(c,1.);
@@ -136,6 +144,7 @@ export class FCRoad {
         #include <colorspace_fragment>
         }`,
     }));
+    dome.frustumCulled = false; dome.renderOrder = 500; // last, so only the gaps get painted
     this.scene.add(dome);
     // Light for reflections and shade: warm ground, green canopy, bright gaps of sky
     const e = new THREE.Scene();
@@ -146,31 +155,29 @@ export class FCRoad {
     };
     slab(0, 9, 0, 5, 18, "#cfe2ff", 2.6); slab(0, 3.5, 11, 12, 6, "#ffeccb", 2.1); slab(0, 3.5, -11, 12, 6, "#e6efff", 1.9); slab(0, -5, 0, 26, 26, "#6d6257", 0.9); slab(-7, 7, 4, 2.4, 2.4, "#fff0d0", 14);
     const pm = new THREE.PMREMGenerator(this.r);
-    this.scene.environment = pm.fromScene(e, 0.05).texture;
+    this.env = this.scene.environment = pm.fromScene(e, 0.05).texture;
     this.scene.environmentIntensity = 0.62;
-    this.scene.fog = new THREE.FogExp2("#d9cfba", 0.0042);
+    this.scene.fog = new THREE.FogExp2("#d9cfba", this.plain ? 0.0062 : 0.0042);
     const sun = new THREE.DirectionalLight("#ffe3b8", 6.4);
-    this.sun = sun;
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(this.shadowSize, this.shadowSize);
-    Object.assign(sun.shadow.camera, { left: -62, right: 62, top: 50, bottom: -50, near: 10, far: 170 });
-    sun.shadow.bias = -0.0003;
-    sun.shadow.normalBias = 0.05;
-    sun.shadow.radius = 2.4;
-    this.scene.add(sun, sun.target, new THREE.HemisphereLight("#dfeaff", "#7a6a52", 0.38));
+    // One long shadow map, laid along the street and drawn once: sun, trees and buildings don't move
+    const along = new THREE.Vector3(0, 0, 1).addScaledVector(SUN, -SUN.z).normalize(), mid = -LEN / 2 + 5;
+    sun.target.position.set(0, 0, mid); sun.position.copy(SUN).multiplyScalar(260).add(sun.target.position); sun.castShadow = true;
+    sun.shadow.mapSize.set(this.shadowLength, 1024); sun.shadow.camera.up.crossVectors(SUN, along); Object.assign(sun.shadow.camera, { left: -405, right: 405, top: 34, bottom: -24, near: 20, far: 520 });
+    sun.shadow.bias = -0.00012; sun.shadow.normalBias = 0.06; sun.shadow.radius = 1.8;
+    this.scene.add(sun, sun.target, (this.fill = new THREE.HemisphereLight("#dfeaff", "#7a6a52", 0.38)));
   }
 
   private materials() {
-    const std = (k: string, rough: number, nk = 0.8) => new THREE.MeshStandardMaterial({ map: this.t[k], normalMap: this.t[`${k}_n`], normalScale: new THREE.Vector2(nk, nk), vertexColors: true, roughness: rough });
+    const std = (k: string, rough: number, nk = 0.8) => this.matt({ map: this.t[k], normalMap: this.t[`${k}_n`], normalScale: new THREE.Vector2(nk, nk), vertexColors: true, roughness: rough });
     this.m = {
       plaster: Object.assign(std("plaster", 0.93), { color: new THREE.Color(1.75, 1.72, 1.66) }), paver: std("paver", 0.95), bark: std("bark", 0.96, 1.2), tile: std("tile", 0.85, 1),
-      metal: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 }),
-      dark: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), warm: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, emissive: "#c98a50", emissiveIntensity: 0.16 }), lamp: new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(2.4, 2.3, 2.1) }),
-      cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }),
+      metal: this.matt({ vertexColors: true, roughness: 0.55, metalness: 0.25 }),
+      dark: this.matt({ vertexColors: true, roughness: 0.9 }), warm: this.matt({ vertexColors: true, roughness: 0.9, emissive: "#c98a50", emissiveIntensity: 0.16 }), lamp: new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(2.4, 2.3, 2.1) }),
+      cloth: this.matt({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }),
       glass: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.07, metalness: 0.75, envMapIntensity: 1.7 }),
     };
     // Tin sheet: ribs, rust and a few posters are worked out from the UVs
-    const tin = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.15, map: this.t.plaster, side: THREE.DoubleSide });
+    const tin = this.matt({ vertexColors: true, roughness: 0.6, metalness: 0.15, map: this.t.plaster, side: THREE.DoubleSide });
     tin.onBeforeCompile = (s) => {
       s.fragmentShader = s.fragmentShader.replace("#include <map_fragment>", `vec2 q=vMapUv*3.4; vec3 g=texture2D(map,vMapUv*vec2(1.,.8)).rgb; diffuseColor.rgb*=mix(.62,1.06,g.r); float rib=fract(q.x*4.2); diffuseColor.rgb*=.72+.36*smoothstep(.0,.3,rib)*smoothstep(1.,.7,rib); diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.20,.10,.05),smoothstep(.55,.30,q.y)*.55*g.g); diffuseColor.rgb*=.93+.07*step(.03,fract(q.x/2.4));`)
         .replace("#include <normal_fragment_maps>", "{float a=(fract(vMapUv.x*3.4*4.2)-.5)*1.5; normal=normalize(normal+vec3(dFdx(vMapUv.x)>0.?a*.55:-a*.55,0.,0.));}");
@@ -186,7 +193,7 @@ export class FCRoad {
 
   /** One stretch of road's worth of something; stretches far from the rider aren't drawn. */
   private place(m: THREE.Mesh, near = -1, far = 260) {
-    m.castShadow = m.receiveShadow = true;
+    m.castShadow = true; m.receiveShadow = !(this.plain && (m.material as THREE.Material).alphaTest > 0);
     if ((m as THREE.InstancedMesh).isInstancedMesh) { (m as THREE.InstancedMesh).computeBoundingSphere(); }
     else m.geometry.computeBoundingSphere();
     const b = (m as THREE.InstancedMesh).isInstancedMesh ? (m as THREE.InstancedMesh).boundingSphere! : m.geometry.boundingSphere!;
@@ -227,7 +234,7 @@ export class FCRoad {
     });
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 12;
-    const mesh = new THREE.Mesh(mergeGeometries(geos)!, new THREE.MeshStandardMaterial({ map: t, roughness: 0.6, side: THREE.DoubleSide, emissiveMap: t, emissive: "#ffffff", emissiveIntensity: 0.10 }));
+    const mesh = new THREE.Mesh(mergeGeometries(geos)!, this.matt({ map: t, roughness: 0.6, side: THREE.DoubleSide, emissiveMap: t, emissive: "#ffffff", emissiveIntensity: 0.10 }));
     mesh.castShadow = mesh.receiveShadow = true;
     this.scene.add(mesh);
   }
@@ -238,7 +245,7 @@ export class FCRoad {
 
   private surface() {
     const road = new THREE.PlaneGeometry(260, LEN * 2.2, 1, 1).rotateX(-Math.PI / 2).translate(0, 0, -LEN * 0.6);
-    const m = new THREE.MeshStandardMaterial({ map: this.t.asphalt, normalMap: this.t.asphalt_n, roughness: 0.88 });
+    const m = this.matt({ color: new THREE.Color().setScalar(this.plain ? 1.55 : 1), map: this.t.asphalt, normalMap: this.t.asphalt_n, roughness: 0.88 });
     m.normalScale.set(0.9, 0.9);
     m.onBeforeCompile = (s) => {
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vP;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvP=position;");
@@ -267,6 +274,7 @@ export class FCRoad {
     const uv = road.attributes.uv, p = road.attributes.position;
     for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i), p.getZ(i));
     g.receiveShadow = true;
+    g.renderOrder = 400;
     this.scene.add(g);
     // Raised footpaths behind black and yellow kerbs
     for (const [x0, x1, kerb, runs] of [[-10.9, -6.15, -6.05, WEST], [8.75, 12.6, 8.65, EAST]] as [number, number, number, [number, number][]][]) for (const [a, b] of runs) {
@@ -274,7 +282,7 @@ export class FCRoad {
       for (let z = a; z > b; z -= 1.05) this.add("plaster", new THREE.BoxGeometry(0.22, 0.27, 1.02).translate(kerb + (R(z) - 0.5) * 0.02, 0.09 + (R(z + 3) - 0.5) * 0.02, z - 0.5), Math.round(z / 1.05) % 2 ? "#e0a019" : "#232220");
     }
     // Fallen leaves
-    const n = 7000, lf = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.05, 0.02).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide }), n), o = new THREE.Object3D();
+    const n = 7000, lf = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.05, 0.02).rotateX(-Math.PI / 2), this.matt({ roughness: 0.9, side: THREE.DoubleSide }), n), o = new THREE.Object3D();
     for (let i = 0; i < n; i++) {
       const e = R(i + 2) ** 2, w = R(i) > 0.42;
       const x = w ? (R(i + 7) > 0.5 ? -5.9 + e * 3 : 8.4 - e * 3.4) : R(i + 11) * 22 - 10.5;
@@ -311,7 +319,7 @@ export class FCRoad {
   }
 
   private leafMat(key: string, glow: number) {
-    const m = new THREE.MeshStandardMaterial({ map: this.t[`leaf_${key}`], alphaTest: 0.42, alphaToCoverage: true, side: THREE.DoubleSide, vertexColors: true, roughness: 0.62 });
+    const m = this.matt({ color: this.plain ? "#c2c8ac" : "#ffffff", map: this.t[`leaf_${key}`], alphaTest: 0.42, alphaToCoverage: true, side: THREE.DoubleSide, vertexColors: true, roughness: 0.62 });
     m.onBeforeCompile = (s) => {
       s.uniforms.uS = { value: SUN }; s.uniforms.clock = this.clock;
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vWn; uniform float clock;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvWn=normalize(mat3(modelMatrix)*\n#ifdef USE_INSTANCING\nmat3(instanceMatrix)*\n#endif\nnormal); transformed.xz+=vec2(sin(clock*1.7+position.x*1.3+position.y),cos(clock*1.3+position.z*1.1))*.035;");
@@ -644,7 +652,7 @@ export class FCRoad {
       const v = g.createLinearGradient(0, 0, 0, 512); v.addColorStop(0, "rgba(255,240,205,.25)"); v.addColorStop(0.3, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(25,12,0,.5)"); g.fillStyle = v; g.fillRect(0, 0, 512, 512); g.restore();
     }
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 12;
-    const m = new THREE.Mesh(mergeGeometries(this.inside)!, new THREE.MeshStandardMaterial({ map: t, roughness: 0.85, emissive: "#ffe9c4", emissiveMap: t, emissiveIntensity: 0.42 })); m.receiveShadow = true; this.scene.add(m);
+    const m = new THREE.Mesh(mergeGeometries(this.inside)!, this.matt({ map: t, roughness: 0.85, emissive: "#ffe9c4", emissiveMap: t, emissiveIntensity: 0.42 })); m.receiveShadow = true; this.scene.add(m);
   }
 
   /** The lane beside Goodluck and the town behind it, so no edge of the world shows. */
@@ -728,14 +736,26 @@ export class FCRoad {
     this.scene.add(this.rider);
   }
 
+  private mode() {
+    if ((this.scene.environment === null) !== this.detail.lite) { this.scene.environment = this.detail.lite ? null : this.env; this.fill.intensity = this.plain ? 2.05 : this.detail.lite ? 1.55 : 0.38; (this.m.glass as THREE.MeshStandardMaterial).envMap = this.paintMat.envMap = this.env; }
+  }
+
+  /** Draw the street's shadows once, with everybody in place. */
+  bake() {
+    this.mode();
+    for (const c of this.cells) c.m.visible = true; for (const f of this.folk) { f.batch.begin(); for (const q of f.list) f.batch.put(q.m, q.look, 40); f.batch.end(); }
+    this.camera.position.set(0, 400, 400); this.camera.lookAt(0, 900, 800); this.camera.updateMatrixWorld(); this.r.shadowMap.autoUpdate = false; this.r.shadowMap.needsUpdate = true; this.r.setRenderTarget(null); this.r.render(this.scene, this.camera); this.seen = "";
+  }
+
   render(w: number, h: number, eye: [number, number, number], look: [number, number, number], fov = 52) {
     this.camera.aspect = w / h; this.camera.fov = fov; this.camera.updateProjectionMatrix();
     this.camera.position.set(...eye); this.camera.lookAt(...look);
-    const e = new THREE.Vector3(...eye), d = new THREE.Vector3(...look).sub(e).normalize();
-    // Keep the shadow box ahead of the camera, moving in whole steps so edges don't crawl
-    const cz = Math.round((e.z + d.z * 38) / 2) * 2; this.sun.target.position.set(0, 0, cz); this.sun.position.copy(SUN).multiplyScalar(90).add(this.sun.target.position); this.sun.target.updateMatrixWorld();
-    for (const c of this.cells) { const q = Math.max(0, Math.abs(c.z - e.z) - (c.near < 0 && c.far === 260 ? c.r : 0)); const full = c.far === 45 ? this.detail.near : c.far; c.m.visible = c.near < 0 ? q < Math.min(full, this.detail.far) : q >= this.detail.near && q < this.detail.far; }
+    const e = new THREE.Vector3(...eye);
+    for (const c of this.cells) { const q = Math.max(0, Math.abs(c.z - e.z) - (c.near < 0 && c.far === 260 ? c.r : 0)); const full = c.far === 45 ? this.detail.near : c.far; c.m.renderOrder = 2 + Math.round(Math.min(300, q)); c.m.visible = c.near < 0 ? q < Math.min(full, this.detail.far) : q >= this.detail.near && q < this.detail.far; }
     this.gather(e.z);
+    this.mode();
+    // Plain graphics chips draw straight to the screen; stronger ones get soft contact shade and glow
+    if (this.detail.lite) { this.r.setRenderTarget(null); this.r.render(this.scene, this.camera); return; }
     const key = `${w}x${h}x${this.detail.samples}`;
     if (key !== this.size) {
       this.size = key; this.composer?.renderTarget1.dispose(); this.composer?.renderTarget2.dispose();
