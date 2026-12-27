@@ -1,0 +1,49 @@
+.page{--red:#8f2f19;--chalk:#ffeadb;--soot:#1c0d09;--pale:#cfa892;font:400 18px/1.45 "Figtree Variable",sans-serif;color:var(--chalk);background:var(--red);overflow-x:clip}
+.page h1,.page h2{font-weight:815;letter-spacing:-.024em;line-height:.96;text-wrap:balance;margin:0}
+.page h2{font-size:clamp(40px,5.6vw,88px)}
+.page p{margin:0;max-width:38ch}
+.page :is(a,button,input,ol):focus-visible{outline:3px solid currentColor;outline-offset:4px}
+.hero{position:relative;min-height:100svh;display:grid;grid-template-rows:auto 1fr auto;padding:clamp(20px,3vw,48px);isolation:isolate}
+.hero>canvas{position:absolute;inset:0;width:100%;height:100%;z-index:-1;touch-action:pan-y}
+.nav{display:flex;flex-wrap:wrap;gap:4px 28px;align-items:baseline;font-weight:560;pointer-events:none}
+.nav a{pointer-events:auto;padding:10px 0;color:inherit;text-decoration:none}
+.nav a:hover{text-decoration:underline;text-underline-offset:5px}
+.name{font-weight:815;font-size:24px;margin-right:12px}
+.words{align-self:center;max-width:min(46vw,760px);display:grid;gap:26px;justify-items:start;pointer-events:none}
+.words h1{font-size:clamp(56px,8.6vw,148px)}
+.words p{font-size:clamp(18px,1.5vw,24px);max-width:30ch;text-shadow:0 0 18px rgb(80 20 8/.8)}
+.go{pointer-events:auto;display:inline-flex;align-items:center;min-height:54px;padding:0 26px;border:0;border-radius:4px;background:var(--chalk);color:var(--soot);font:700 18px/1 "Figtree Variable",sans-serif;text-decoration:none;cursor:pointer;transition:background-color .15s}
+.go:hover{background:#ffb273}
+.tones{display:flex;gap:8px;justify-self:end;pointer-events:none}
+.tones button{pointer-events:auto;min-height:48px;padding:0 20px;border:0;border-radius:4px;background:rgb(40 10 4/.72);color:inherit;font:600 17px/1 "Figtree Variable",sans-serif;cursor:pointer;transition:background-color .15s}
+.tones button:hover{background:var(--soot)}.tones button:active{background:#ffb273;color:var(--soot)}
+.inside{background:var(--soot);display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:clamp(24px,5vw,96px);align-items:center;padding:clamp(48px,7vw,120px) clamp(20px,6vw,110px)}
+.inside>div{display:grid;gap:28px}
+.cut{width:100%;aspect-ratio:1/1.02;display:block}
+.inside dl{margin:12px 0 0;display:grid;gap:14px}
+.inside dl div{display:flex;gap:20px;align-items:baseline}
+.inside dt{width:7.5em;color:#d9a78e}.inside dd{margin:0;font-weight:700;font-size:22px}
+.days{background:var(--pale);color:var(--soot);padding:clamp(56px,7vw,120px) 0 clamp(48px,6vw,96px)}
+.days h2{padding:0 clamp(20px,6vw,110px)}
+.days ol{list-style:none;margin:clamp(12px,2vw,32px) 0 0;padding:0 clamp(20px,4vw,72px) 12px;display:grid;grid-template-columns:repeat(5,minmax(210px,1fr));overflow-x:auto;scroll-snap-type:x proximity}
+.days li{scroll-snap-align:center;padding:0 12px}
+.days canvas{width:100%;aspect-ratio:1/1.05;display:block}
+.days h3{font-size:26px;font-weight:815;letter-spacing:-.015em;margin:8px 0 6px}
+.days li p{font-size:17px}
+.reserve{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);min-height:92svh;background:linear-gradient(90deg,#5b1a0c,var(--red) 60%)}
+.macro{width:100%;height:100%;min-height:380px;display:block}
+.reserve>div{align-self:center;display:grid;gap:24px;padding:clamp(40px,5vw,96px) clamp(20px,5vw,96px) clamp(40px,5vw,96px) 0}
+.reserve h2{font-size:clamp(38px,4.6vw,72px)}
+.form label{display:block;font-weight:600;margin-bottom:8px}
+.form div{display:flex;flex-wrap:wrap;gap:8px}
+.form input{flex:1 1 220px;min-width:0;min-height:54px;border:0;border-radius:4px;padding:0 16px;font:inherit;background:var(--soot);color:var(--chalk)}
+.form input::placeholder{color:#c39c8a}
+.form p{min-height:1.5em;margin-top:10px}
+.foot{padding:20px clamp(20px,3vw,48px);background:var(--soot);font-size:16px}
+@media(max-width:760px){
+.words{align-self:start;max-width:none;gap:16px;margin-top:12px}.words h1{font-size:clamp(48px,14.5vw,72px)}
+.tones{justify-self:stretch}.tones button{flex:1;padding:0 8px}
+.nav{gap:4px 18px}.inside,.reserve{grid-template-columns:minmax(0,1fr)}
+.days ol{grid-template-columns:repeat(5,64vw)}
+.reserve>div{padding:0 20px 48px}.macro{height:400px}}
+@media(prefers-reduced-motion:reduce){.page *{transition:none!important}}
