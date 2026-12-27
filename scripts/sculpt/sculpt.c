@@ -196,6 +196,22 @@ static float bPlate(V p) { V q = sub(p, v(0, .63, -.972)); float a = .35f; retur
 #define W(n, r, f, b, k, t) static float n(V p) { return wheelM(p, r, f, b, k, t); }
 W(sTy, SY, SF, SB, 0, .05f) W(sRim, SY, SF, SB, 1, .05f) W(sDi, SY, SF, SB, 2, .05f) W(bTy, BR, BF, BB, 0, .047f) W(bRim, BR, BF, BB, 1, .047f) W(bDi, BR, BF, BB, 2, .047f)
 
+// a small family hatchback
+static float poly(float x, float y, const float (*v)[2], int n) { float d = 1e9, s = 1; for (int i = 0, j = n - 1; i < n; j = i++) { float ex = v[j][0] - v[i][0], ey = v[j][1] - v[i][1], wx = x - v[i][0], wy = y - v[i][1], t = cl((wx * ex + wy * ey) / (ex * ex + ey * ey), 0, 1), bx = wx - ex * t, by = wy - ey * t; d = mn(d, bx * bx + by * by); int a = y >= v[i][1], b = y < v[j][1], c = ex * wy > ey * wx; if ((a && b && c) || (!a && !b && !c)) s = -s; } return s * sqrtf(d); }
+static float carBody(V p) {
+  static const float k[][2] = {{-1.80f, .30f}, {-1.86f, .60f}, {-1.84f, .95f}, {-1.74f, 1.08f}, {-1.52f, 1.42f}, {-1.15f, 1.49f}, {-.1f, 1.5f}, {.3f, 1.42f}, {.98f, 1.0f}, {1.62f, .88f}, {1.84f, .70f}, {1.88f, .42f}, {1.78f, .28f}};
+  float w = .80f - .21f * ss(.92f, 1.5f, p.y) - .05f * ss(.5f, .25f, p.y) - .16f * powf(cl(fabsf(p.z) - 1.05f, 0, 1), 2) / .7f + .012f * expf(-powf((p.y - .86f) / .05f, 2));
+  float d = sM(poly(p.z, p.y, k, 13) - .02f, (fabsf(p.x) - w) * .96f, .13f); float a = mn(hypotf(p.y - .3f, p.z - 1.16f), hypotf(p.y - .3f, p.z + 1.12f)) - .355f; d = sM(d, -mx(a, .5f - fabsf(p.x)), .02f);
+  if (fabsf(p.x) > .55f && p.y > .38f && p.y < 1.4f) d += .006f * (expf(-powf((p.z - .62f + .1f * ss(.9f, .5f, p.y)) / .008f, 2)) + expf(-powf((p.z + .33f) / .008f, 2)) + (p.y < 1 ? expf(-powf((p.z + 1.02f) / .008f, 2)) : 0)); if (p.y < .4f) return d; return d + .005f * expf(-powf((p.z - .98f - .0f) / .008f, 2)) * (fabsf(p.x) < .7f); }
+static float cPaint(V p) { V s = v(fabsf(p.x), p.y, p.z); float d = carBody(p); d = sm(d, ell(s, v(.86, 1.02, .66), v(.09, .062, .06)), .02); return mn(d, rb(s, v(.80, .88, .02), v(.012, .012, .085), .008)); }
+static float cGlass(V p) { static const float k[][2] = {{-1.44f, 1.05f}, {-1.27f, 1.35f}, {-1.05f, 1.41f}, {-.1f, 1.42f}, {.24f, 1.35f}, {.74f, 1.04f}}; float b = carBody(p) - .005f, side = mx(poly(p.z, p.y, k, 6), .5f - fabsf(p.x)); side = mx(side, .035f - fabsf(p.z + .33f)); side = mx(side, .03f - fabsf(p.z + 1.02f)); float f = mx(mx(.02f + .3f - p.z, fabsf(p.x) - .60f + .1f * (p.y - 1)), mx(1.04f - p.y, p.y - 1.4f)), r = mx(mx(p.z + 1.42f, fabsf(p.x) - .55f), mx(1.1f - p.y, p.y - 1.4f)); return mx(b, mn(side, mn(f, r))); }
+static float cTrim(V p) { float b = carBody(p) - .006f, z = fabsf(p.z); float g = rb(p, v(0, .56, 1.85), v(.42, .07, .2), .03), lo = mx(p.y - .36f, -1), bump = rb(p, v(0, .4, 1.85), v(.55, .06, .2), .03); float d = mx(b, mn(mn(g, bump), lo)); d = mn(d, mx(mx(p.y - .5f, .3f - p.y), mx(fabsf(p.x) - .6f, z - 1.7f)) ); return mn(d, rc(v(fabsf(p.x), p.y, p.z), v(.74, 1.0, .64), v(.8, 1.02, .64), .02, .02)); }
+static float cLamp(V p) { V s = v(fabsf(p.x), p.y, p.z); return mx(carBody(p) - .007f, ell(s, v(.6, .745, 1.7), v(.19, .085, .3))); }
+static float cTail(V p) { V s = v(fabsf(p.x), p.y, p.z); return mx(carBody(p) - .007f, rb(s, v(.68, .93, -1.8), v(.12, .15, .16), .05)); }
+static float cPlate(V p) { return mn(rb(p, v(0, .72, -1.885), v(.25, .06, .012), .006), rb(p, v(0, .42, 1.895), v(.25, .06, .012), .006)); }
+static float cWheel(V p, int part) { V q = v(fabsf(p.x) - .70f, p.y, p.z); return wheelM(q, .3f, 1.16f, -1.12f, part, part == 1 ? .062f : .085f); }
+static float cTy(V p) { return cWheel(p, 0); } static float cRim(V p) { V q = v(fabsf(p.x) - .755f, p.y, p.z); return wheelM(q, .3f, 1.16f, -1.12f, 1, .058f); }
+
 // ---------- skinning: surface nets ----------
 static FILE *out; static int parts;
 static void skinit(float (*f)(V), int mat, V lo, V hi, float h) {
@@ -252,4 +268,5 @@ int main(int c, char **a) { const char *d = a[1]; const char *K[] = {"walk", "st
   V l = v(-.45, -.02, -1.1), u = v(.45, 1.4, 1.05);
   begin(d, "scooter"); skinit(sPaint, PAINT, l, u, .0068); skinit(sTrim, TRIM, l, u, .0068); skinit(sSeat, SEAT, l, u, .007); skinit(sSil, SILVER, l, u, .0062); skinit(sRim, ENGINE, l, u, .0058); skinit(sEng, ENGINE, l, u, .0068); skinit(sLamp, LAMP, l, u, .006); skinit(sTail, TAIL, l, u, .005); skinit(sAmb, AMBER, l, u, .005); skinit(sPlate, PLATE, l, u, .005); skinit(sTy, TYRE, l, u, .0062); skinit(sDi, DISC, l, u, .005); end();
   begin(d, "motorcycle"); skinit(bPaint, PAINT, l, u, .0066); skinit(bTrim, TRIM, l, u, .0066); skinit(bSeat, SEAT, l, u, .007); skinit(bSil, SILVER, l, u, .0062); skinit(bRim, ENGINE, l, u, .0058); skinit(bEng, ENGINE, l, u, .006); skinit(bLamp, LAMP, l, u, .006); skinit(bTail, TAIL, l, u, .005); skinit(bAmb, AMBER, l, u, .005); skinit(bPlate, PLATE, l, u, .005); skinit(bTy, TYRE, l, u, .0062); skinit(bDi, DISC, l, u, .005); end();
+  l = v(-1.02, -.02, -2.0); u = v(1.02, 1.62, 2.02); begin(d, "car"); skinit(cPaint, PAINT, l, u, .0135); skinit(cGlass, VISOR, l, u, .0135); skinit(cTrim, TRIM, l, u, .0135); skinit(cLamp, LAMP, l, u, .012); skinit(cTail, TAIL, l, u, .012); skinit(cPlate, PLATE, l, u, .0125); skinit(cTy, TYRE, l, u, .013); skinit(cRim, ENGINE, l, u, .012); end();
   return 0; }

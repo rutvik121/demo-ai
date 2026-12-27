@@ -12,28 +12,44 @@ export async function loadSculpts(locate: (f: string) => string): Promise<Sculpt
   const [meta, bin] = await Promise.all([fetch(locate("models.json")).then((r) => r.json()), fetch(locate("models.bin")).then((r) => r.arrayBuffer())]);
   return { meta, bin };
 }
-export function sculpt(s: Sculpts, name: string, look: Look, lod = 0) {
-  const l = s.meta[name][lod], g = new THREE.BufferGeometry(), q = new Int16Array(s.bin, l.p, l.v * 3), n = new Int8Array(s.bin, l.n, l.v * 4);
-  const pos = new Float32Array(l.v * 3), nor = new Float32Array(l.v * 3), col = new Float32Array(l.v * 3), kind = new Float32Array(l.v), c = new THREE.Color();
-  for (let i = 0; i < l.v; i++) {
-    const [hex, k] = look[n[i * 4 + 3]] ?? ["#ff00ff", 1]; c.set(hex); kind[i] = k; col.set([c.r, c.g, c.b], i * 3);
-    for (let a = 0; a < 3; a++) { pos[i * 3 + a] = q[i * 3 + a] / 8192; nor[i * 3 + a] = n[i * 4 + a] / 127; }
+/** Every outfit and paint job is one row: a colour and a surface for each part. */
+export class Palette {
+  private rows = new Map<string, number>(); readonly data = new Float32Array(32 * 512 * 4);
+  readonly texture = new THREE.DataTexture(this.data, 32, 512, THREE.RGBAFormat, THREE.FloatType);
+  row(l: Look) {
+    const k = JSON.stringify(l); let r = this.rows.get(k); if (r !== undefined) return r;
+    r = this.rows.size % 512; this.rows.set(k, r); const c = new THREE.Color();
+    for (const [p, [hex, kind]] of Object.entries(l)) { c.set(hex); this.data.set([c.r, c.g, c.b, kind], (r * 32 + Number(p)) * 4); }
+    this.texture.needsUpdate = true; return r;
   }
-  g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.BufferAttribute(nor, 3)); g.setAttribute("color", new THREE.BufferAttribute(col, 3)); g.setAttribute("kind", new THREE.BufferAttribute(kind, 1));
+}
+const made = new Map<string, THREE.BufferGeometry>();
+export function sculpt(s: Sculpts, name: string, lod = 0) {
+  const have = made.get(name + lod); if (have) return have;
+  const l = s.meta[name][lod], g = new THREE.BufferGeometry(), q = new Int16Array(s.bin, l.p, l.v * 3), n = new Int8Array(s.bin, l.n, l.v * 4);
+  const pos = new Float32Array(l.v * 3), nor = new Float32Array(l.v * 3), part = new Float32Array(l.v);
+  for (let i = 0; i < l.v; i++) { part[i] = n[i * 4 + 3]; for (let a = 0; a < 3; a++) { pos[i * 3 + a] = q[i * 3 + a] / 8192; nor[i * 3 + a] = n[i * 4 + a] / 127; } }
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.BufferAttribute(nor, 3)); g.setAttribute("part", new THREE.BufferAttribute(part, 1));
   g.setIndex(new THREE.BufferAttribute(new Uint16Array(s.bin, l.t, l.i), 1));
-  return g;
+  made.set(name + lod, g); return g;
+}
+/** The same shape again, with a row of the palette for each copy. */
+export function dress(g: THREE.BufferGeometry, rows: number[]) {
+  const n = new THREE.BufferGeometry(); for (const [k, a] of Object.entries(g.attributes)) n.setAttribute(k, a); n.setIndex(g.index);
+  n.setAttribute("look", new THREE.InstancedBufferAttribute(new Float32Array(rows), 1)); return n;
 }
 
-export function sculptMaterial() {
-  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
+export function sculptMaterial(pal: Palette) {
+  const m = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0 });
   m.onBeforeCompile = (s) => {
-    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute float kind; flat varying float vK; varying vec3 vO; varying vec3 vN;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvK=kind; vO=position; vN=normal;");
+    s.uniforms.pal = { value: pal.texture };
+    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute float part; attribute float look; uniform sampler2D pal; flat varying vec3 vC; flat varying float vK; varying vec3 vO; varying vec3 vN;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvec4 pk=texelFetch(pal,ivec2(int(part+.5),int(look+.5)),0); vK=pk.a; vC=pk.rgb; vO=position; vN=normal;");
     s.fragmentShader = s.fragmentShader.replace("#include <common>", /* glsl */ `#include <common>
-      flat varying float vK; varying vec3 vO; varying vec3 vN;
+      flat varying vec3 vC; flat varying float vK; varying vec3 vO; varying vec3 vN;
       float h3(vec3 p){p=fract(p*vec3(.1031,.1030,.0973));p+=dot(p,p.yxz+33.33);return fract((p.x+p.y)*p.z);}
       float n3(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(mix(mix(h3(i),h3(i+vec3(1,0,0)),f.x),mix(h3(i+vec3(0,1,0)),h3(i+vec3(1,1,0)),f.x),f.y),mix(mix(h3(i+vec3(0,0,1)),h3(i+vec3(1,0,1)),f.x),mix(h3(i+vec3(0,1,1)),h3(i+vec3(1,1,1)),f.x),f.y),f.z);}
       bool is(float k){return abs(vK-k)<.5;}`)
-      .replace("#include <color_fragment>", /* glsl */ `#include <color_fragment>
+      .replace("#include <color_fragment>", /* glsl */ `diffuseColor.rgb*=vC;
         vec3 w=abs(vN); vec2 cu=w.x>w.z?vO.zy:vO.xy; float big=n3(vO*9.),fine=n3(vO*70.); float px=fwidth(vO.y)*60.;
         if(is(0.)){ diffuseColor.rgb*=.90+.2*n3(vO*30.); }
         if(is(1.)||vK>8.5) diffuseColor.rgb*=.90+.12*big+.06*fine;
@@ -50,7 +66,7 @@ export function sculptMaterial() {
         // Light bleeding through skin at the shadow edge; a soft rim on cloth
         if(is(0.)) reflectedLight.indirectDiffuse+=diffuseColor.rgb*vec3(.09,.035,.022);
         if(vK<2.5&&vK>.5||vK>8.5){ float f=1.-max(dot(normal,normalize(vViewPosition)),0.); reflectedLight.indirectDiffuse+=diffuseColor.rgb*f*f*f*.25; }`)
-      .replace("#include <emissivemap_fragment>", "if(is(8.)) totalEmissiveRadiance+=vColor.rgb*.35;");
+      .replace("#include <emissivemap_fragment>", "if(is(8.)) totalEmissiveRadiance+=vC*.35;");
   };
   return m;
 }

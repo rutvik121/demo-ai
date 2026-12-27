@@ -2,7 +2,7 @@
 import fs from "node:fs"; import path from "node:path"; import { MeshoptSimplifier as S } from "meshoptimizer";
 const [, , dir, dst] = process.argv; await S.ready;
 // share of the model's triangles each part gets
-const human = { 0: 4000, 1: 70, 2: 120, 3: 160, 4: 1500, 5: 1500, 6: 1100, 7: 460, 8: 200, 9: 500, 10: 420, 11: 700, 12: 60, 13: 120, 14: 600, 15: 200, 16: 420, 17: 1500 }, vehicle = { 20: 3200, 21: 2400, 22: 500, 23: 1500, 24: 2000, 25: 120, 26: 100, 27: 160, 28: 40, 29: 1100, 30: 260 };
+const human = { 0: 4000, 1: 70, 2: 120, 3: 160, 4: 1500, 5: 1500, 6: 1100, 7: 460, 8: 200, 9: 500, 10: 420, 11: 700, 12: 60, 13: 120, 14: 600, 15: 700, 16: 420, 17: 1500 }, vehicle = { 20: 3200, 21: 2400, 22: 500, 23: 1500, 24: 2000, 25: 120, 26: 100, 27: 160, 28: 40, 29: 1100, 30: 260 };
 const chunks = [], meta = {}; let off = 0; const push = (b) => { const p = (4 - (off % 4)) % 4; if (p) { chunks.push(Buffer.alloc(p)); off += p; } const at = off; chunks.push(b); off += b.length; return at; };
 for (const f of fs.readdirSync(dir).sort()) {
   const b = fs.readFileSync(path.join(dir, f)), parts = []; let o = 0;

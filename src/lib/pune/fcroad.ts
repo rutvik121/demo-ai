@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries, toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { ball, box, hull as slab, join, paint, paintedMaterial, wheel } from "./models";
 import { human, limb } from "./people";
-import { K, loadSculpts, PART, sculpt, sculptMaterial, type Look, type Sculpts } from "./sculpt";
+import { dress, K, loadSculpts, Palette, PART, sculpt, sculptMaterial, type Look, type Sculpts } from "./sculpt";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { contactShade } from "./contact";
@@ -15,7 +15,13 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 
 const R = (n: number) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
 const pick = <T,>(a: T[], n: number) => a[Math.floor(R(n) * a.length) % a.length];
-export const LEN = 230;
+export const LEN = 720;
+/** How far along the road each place stands, in metres from Cafe Goodluck, measured between map positions. */
+export const PLACES = { goodluck: -10, wadeshwar: -168, roopali: -246, vaishali: -409, gate: -618 } as const;
+// Side roads: Paranjape and Shirole on the shop side, BMCC Road and the college gate on the other
+const EAST: [number, number][] = [[14, -386], [-394, -613], [-623, -LEN]], WEST: [number, number][] = [[-0.6, -238], [-248, -611], [-625, -LEN]];
+const inside = (z: number, runs: [number, number][], pad = 0) => runs.some(([a, b]) => z < a - pad && z > b + pad);
+const CELL = 60, FRONTS = [PLACES.wadeshwar, PLACES.roopali, PLACES.vaishali];
 const SUN = new THREE.Vector3(-0.62, 0.70, 0.36).normalize();
 type Geo = THREE.BufferGeometry;
 
@@ -55,9 +61,11 @@ export class FCRoad {
   private batch: Record<string, Geo[]> = {};
   private boards: { text: string; bg: string; fg: string; w: number; h: number; m: THREE.Matrix4 }[] = [];
   private paintMat!: THREE.MeshStandardMaterial;
-  private bodyMat = sculptMaterial();
+  private palette = new Palette();
+  private bodyMat = sculptMaterial(this.palette);
   private sc!: Sculpts;
   private composer?: EffectComposer;
+  private sun!: THREE.DirectionalLight;
   rider = new THREE.Group();
 
   constructor(private r: THREE.WebGLRenderer) {
@@ -123,8 +131,7 @@ export class FCRoad {
     this.scene.environmentIntensity = 0.62;
     this.scene.fog = new THREE.FogExp2("#d9cfba", 0.0042);
     const sun = new THREE.DirectionalLight("#ffe3b8", 6.4);
-    sun.position.copy(SUN).multiplyScalar(90).add(new THREE.Vector3(0, 0, -42));
-    sun.target.position.set(0, 0, -42);
+    this.sun = sun;
     sun.castShadow = true;
     sun.shadow.mapSize.set(4096, 4096);
     Object.assign(sun.shadow.camera, { left: -62, right: 62, top: 50, bottom: -50, near: 10, far: 170 });
@@ -158,17 +165,36 @@ export class FCRoad {
 
   private add(k: string, g: Geo, hex?: string) { (this.batch[k] ??= []).push(metres(g, hex)); }
 
+  /** One stretch of road's worth of something; stretches far from the rider aren't drawn. */
+  private place(m: THREE.Mesh, near = -1, far = 260) {
+    m.castShadow = m.receiveShadow = true;
+    if ((m as THREE.InstancedMesh).isInstancedMesh) { (m as THREE.InstancedMesh).computeBoundingSphere(); }
+    else m.geometry.computeBoundingSphere();
+    const b = (m as THREE.InstancedMesh).isInstancedMesh ? (m as THREE.InstancedMesh).boundingSphere! : m.geometry.boundingSphere!;
+    this.cells.push({ m, z: b.center.z, r: b.radius, near, far }); this.scene.add(m);
+  }
+  private cells: { m: THREE.Object3D; z: number; r: number; near: number; far: number }[] = [];
+  /** Copies of one shape, split by stretch, with an optional lighter shape for far away. */
+  private scatter(g: Geo, mat: THREE.Material, at: THREE.Matrix4[], far?: Geo, extra?: (g: Geo, idx: number[]) => Geo) {
+    const cells: Record<number, number[]> = {}; at.forEach((m, i) => (cells[Math.floor(m.elements[14] / CELL)] ??= []).push(i));
+    for (const idx of Object.values(cells)) for (const [q, lod] of [[g, 0], [far, 1]] as [Geo | undefined, number][]) {
+      if (!q) continue; const m = new THREE.InstancedMesh(extra ? extra(q, idx) : q, mat, idx.length); idx.forEach((k, i) => m.setMatrixAt(i, at[k]));
+      this.place(m, lod ? 45 : -1, far && !lod ? 45 : 260);
+    }
+  }
+
   private flush() {
     for (const [k, list] of Object.entries(this.batch)) {
-      const mesh = new THREE.Mesh(mergeGeometries(list)!, this.m[k]);
-      mesh.castShadow = mesh.receiveShadow = true;
-      this.scene.add(mesh);
+      const cells: Record<number, Geo[]> = {};
+      for (const g of list) { g.computeBoundingBox(); const b = g.boundingBox!; (cells[Math.floor((b.min.z + b.max.z) / 2 / CELL)] ??= []).push(g); }
+      for (const l of Object.values(cells)) this.place(new THREE.Mesh(mergeGeometries(l)!, this.m[k]));
     }
     // All shop boards share one picture
-    const c = document.createElement("canvas"), W = 1024, H = 128, n = this.boards.length;
+    const slot = new Map<string, number>(); for (const b of this.boards) { const k = [b.text, b.bg, b.fg, (b.w / b.h).toFixed(1)].join(); if (!slot.has(k)) slot.set(k, slot.size); }
+    const c = document.createElement("canvas"), W = 1024, H = 128, n = slot.size;
     c.width = W * 2; c.height = H * Math.ceil(n / 2);
     const g = c.getContext("2d")!;
-    const geos = this.boards.map((b, i) => {
+    const geos = this.boards.map((b) => { const i = slot.get([b.text, b.bg, b.fg, (b.w / b.h).toFixed(1)].join())!;
       const x = (i % 2) * W, y = Math.floor(i / 2) * H;
       g.save(); g.beginPath(); g.rect(x, y, W, H); g.clip();
       g.fillStyle = b.bg; g.fillRect(x, y, W, H);
@@ -213,7 +239,7 @@ export class FCRoad {
           float line=smoothstep(.075,.055,abs(x-5.25))+smoothstep(.075,.055,abs(x+5.35)); float dash=(smoothstep(.07,.05,abs(x-1.75))+smoothstep(.07,.05,abs(x+1.8)))*step(fract(z/6.),.36);
           c=mix(c,wp,clamp(line+dash,0.,1.)*worn*.86);
           // Zebra crossing by the gate
-          float zb=step(-34.,z)*step(z,-30.6)*step(abs(x),5.1)*step(fract(x/1.02),.52); c=mix(c,wp,zb*worn*.8);
+          float zb=(step(-608.,z)*step(z,-603.5)+step(-182.,z)*step(z,-178.))*step(abs(x),5.1)*step(fract(x/1.02),.52); c=mix(c,wp,zb*worn*.8);
           float ao=1.-.42*smoothstep(-5.7,-6.12,x); c*=ao; diffuseColor.rgb=c;`)
         .replace("#include <roughnessmap_fragment>", "float roughnessFactor=.90-.16*smoothstep(.5,.0,abs(abs(fract((vP.x+6.)/4.)-.5)*4.-.85));");
     };
@@ -224,16 +250,16 @@ export class FCRoad {
     g.receiveShadow = true;
     this.scene.add(g);
     // Raised footpaths behind black and yellow kerbs
-    for (const [x0, x1, kerb] of [[-10.9, -6.15, -6.05], [8.75, 12.6, 8.65]]) {
-      const top = x0 < 0 ? -0.6 : 14; this.add("paver", cube(Math.abs(x1 - x0), 0.2, LEN + top, (x0 + x1) / 2, 0.085, (top - LEN) / 2), "#e9e2d6");
-      for (let z = top; z > -LEN; z -= 1.05) this.add("plaster", new THREE.BoxGeometry(0.22, 0.27, 1.02).translate(kerb + (R(z) - 0.5) * 0.02, 0.09 + (R(z + 3) - 0.5) * 0.02, z), Math.round(z / 1.05) % 2 ? "#e0a019" : "#232220");
+    for (const [x0, x1, kerb, runs] of [[-10.9, -6.15, -6.05, WEST], [8.75, 12.6, 8.65, EAST]] as [number, number, number, [number, number][]][]) for (const [a, b] of runs) {
+      for (let z = a; z > b; z -= CELL) { const e = Math.max(b, z - CELL); this.add("paver", cube(x1 - x0, 0.2, z - e, (x0 + x1) / 2, 0.085, (z + e) / 2), "#e9e2d6"); }
+      for (let z = a; z > b; z -= 1.05) this.add("plaster", new THREE.BoxGeometry(0.22, 0.27, 1.02).translate(kerb + (R(z) - 0.5) * 0.02, 0.09 + (R(z + 3) - 0.5) * 0.02, z - 0.5), Math.round(z / 1.05) % 2 ? "#e0a019" : "#232220");
     }
     // Fallen leaves
-    const n = 1500, lf = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.05, 0.02).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide }), n), o = new THREE.Object3D();
+    const n = 7000, lf = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.05, 0.02).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide }), n), o = new THREE.Object3D();
     for (let i = 0; i < n; i++) {
       const e = R(i + 2) ** 2, w = R(i) > 0.42;
       const x = w ? (R(i + 7) > 0.5 ? -5.9 + e * 3 : 8.4 - e * 3.4) : R(i + 11) * 22 - 10.5;
-      o.position.set(x, x < -6.1 || x > 8.7 ? 0.195 : 0.012, 8 - R(i + 5) * 110); o.rotation.set(R(i) * 0.5, R(i + 1) * 6, R(i + 4) * 0.5); o.scale.setScalar(0.7 + R(i + 8)); o.updateMatrix(); lf.setMatrixAt(i, o.matrix);
+      o.position.set(x, x < -6.1 || x > 8.7 ? 0.195 : 0.012, 8 - R(i + 5) * LEN); o.rotation.set(R(i) * 0.5, R(i + 1) * 6, R(i + 4) * 0.5); o.scale.setScalar(0.7 + R(i + 8)); o.updateMatrix(); lf.setMatrixAt(i, o.matrix);
       lf.setColorAt(i, new THREE.Color(pick(["#6a5226", "#80692f", "#4f431e", "#5e3a1e", "#6d6a30"], i)));
     }
     lf.receiveShadow = true;
@@ -260,6 +286,11 @@ export class FCRoad {
     return g;
   }
 
+  private foliage(key: string, cards: { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number }[], glow: number) {
+    const m = this.leafMat(key, glow), cells: Record<number, typeof cards> = {}; for (const c of cards) (cells[Math.floor(c.p.z / CELL)] ??= []).push(c);
+    for (const c of Object.values(cells)) this.place(new THREE.Mesh(this.leaves(key, c), m));
+  }
+
   private leafMat(key: string, glow: number) {
     const m = new THREE.MeshStandardMaterial({ map: this.t[`leaf_${key}`], alphaTest: 0.42, side: THREE.DoubleSide, vertexColors: true, roughness: 0.62 });
     m.onBeforeCompile = (s) => {
@@ -278,18 +309,18 @@ export class FCRoad {
     const leafM = this.leafMat("rain", 1.15);
     const spots: [number, number, number, number, number][] = [];
     // Along both kerbs: these make the tunnel
-    for (let i = 0; i < 17; i++) { const z = 4 - i * 13.4 + (R(i) - 0.5) * 4; if (i) spots.push([-7.0 - R(i + 1) * 0.5, z, 0.92 + R(i + 2) * 0.3, R(i + 3) * 6.28, -1]); if (R(i + 40) > 0.16) spots.push([9.6 + R(i + 4) * 0.4, z - 6 + (R(i + 5) - 0.5) * 3, 0.8 + R(i + 6) * 0.32, R(i + 7) * 6.28, 1]); }
+    for (let i = 0; i < 68; i++) {
+      const z = 4 - i * 13.4 + (R(i) - 0.5) * 4, e = z - 6 + (R(i + 5) - 0.5) * 3;
+      if (inside(z, WEST, 3) || z < -LEN) spots.push([-7.0 - R(i + 1) * 0.5, z, 0.92 + R(i + 2) * 0.3, R(i + 3) * 6.28, -1]);
+      // Keep the famous fronts clear enough to be seen
+      if (R(i + 40) > 0.14 && (inside(e, EAST, 3) || e < -LEN) && ![PLACES.wadeshwar, PLACES.roopali, PLACES.vaishali].some((q) => Math.abs(q - e) < 7)) spots.push([9.6 + R(i + 4) * 0.4, e, 0.8 + R(i + 6) * 0.32, R(i + 7) * 6.28, 1]);
+    }
     // Behind the college fence
-    for (let i = 0; i < 34; i++) spots.push([-15 - R(i + 60) * 24, -36 - R(i + 61) * (LEN - 36), 0.9 + R(i + 62) * 0.55, R(i + 63) * 6.28, 0]);
-    for (let i = 0; i < 12; i++) spots.push([30 + R(i + 80) * 16, 10 - R(i + 81) * LEN, 1 + R(i + 82) * 0.4, R(i + 83) * 6.28, 0]);
+    for (let i = 0; i < 100; i++) { const z = -36 - R(i + 61) * (LEN - 36), x = -15 - R(i + 60) * 24; if (Math.abs(z - PLACES.gate) < 9 || Math.abs(z + 243) < 8 || (z > -238 && x < -19)) continue; spots.push([x, z, 0.9 + R(i + 62) * 0.55, R(i + 63) * 6.28, 0]); }
+    for (let i = 0; i < 26; i++) spots.push([31 + R(i + 80) * 16, 10 - R(i + 81) * LEN, 1 + R(i + 82) * 0.4, R(i + 83) * 6.28, 0]);
     kinds.forEach((kd, k) => {
-      const mine = spots.filter((_, i) => i % 3 === k);
-      for (const [g, m] of [[kd.wood, this.m.bark], [kd.leaf, leafM]] as [Geo, THREE.Material][]) {
-        const x = new THREE.InstancedMesh(g, m, mine.length), o = new THREE.Object3D();
-        mine.forEach(([px, z, s, a, lean], i) => { o.position.set(px, 0.12, z); o.rotation.set(0, a, 0); o.rotation.z = lean * 0.05; o.scale.set(s, s * (0.95 + R(i) * 0.15), s); o.updateMatrix(); x.setMatrixAt(i, o.matrix); });
-        x.castShadow = x.receiveShadow = true; x.frustumCulled = false;
-        this.scene.add(x);
-      }
+      const o = new THREE.Object3D(), at = spots.filter((_, i) => i % 3 === k).map(([px, z, q, a, lean], i) => { o.position.set(px, 0.12, z); o.rotation.set(0, a, lean * 0.05); o.scale.set(q, q * (0.95 + R(i) * 0.15), q); o.updateMatrix(); return o.matrix.clone(); });
+      this.scatter(kd.wood, this.m.bark, at); this.scatter(kd.leaf, leafM, at);
     });
   }
 
@@ -324,25 +355,33 @@ export class FCRoad {
   }
 
   private collegeSide() {
-    // Tin fence, half eaten by creeper
-    this.add("tin", new THREE.PlaneGeometry(LEN - 24, 2.5).rotateY(Math.PI / 2).translate(-10.95, 1.42, -24 - (LEN - 24) / 2), "#3f7a5a");
-    for (let z = -24; z > -LEN; z -= 2.4) this.add("metal", cube(0.06, 2.6, 0.06, -11.0, 1.4, z), "#2c4a3a");
-    const ivy: { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number }[] = [];
-    for (let i = 0; i < 5200; i++) { const z = -24.4 - R(i) * 120, cover = 0.35 + 0.65 * Math.abs(Math.sin(z * 0.075 + 1.2)) * (0.6 + 0.4 * Math.sin(z * 0.31)); const drop = R(i + 0.4) ** 1.5 * 2.3 * cover; ivy.push({ p: new THREE.Vector3(-10.86 + R(i + 0.2) * 0.22 + (drop < 0.3 ? 0.14 : 0), 2.86 - drop + (R(i + 0.7) < 0.3 ? 0.2 : 0), z), n: new THREE.Vector3(0.82, 0.5, (R(i) - 0.5) * 0.4).normalize(), s: 0.5 + R(i + 0.9) * 0.38, tone: 0.65 + 0.6 * R(i + 0.5) }); }
-    const im = new THREE.Mesh(this.leaves("ivy", ivy), this.leafMat("ivy", 0.8));
-    im.castShadow = im.receiveShadow = true;
-    // Clipped hedge in its bed
-    const hd: typeof ivy = [];
-    for (let i = 0; i < 9000; i++) { const z = -40 - R(i + 0.1) * 86; const f = R(i + 0.3), y = R(i + 0.5), top = f < 0.45; const n = top ? new THREE.Vector3(0.1, 1, 0) : new THREE.Vector3(f < 0.8 ? 1 : -1, 0.35, 0); const b = 0.09 * Math.sin(z * 2.1) + 0.05 * Math.sin(z * 5.3); hd.push({ p: new THREE.Vector3(top ? -7.55 + (R(i + 0.7) - 0.5) * 0.8 : n.x > 0 ? -7.12 + R(i + 0.8) * 0.05 : -7.98, top ? 0.84 + b + R(i) * 0.06 : 0.25 + y * 0.62, z), n: n.normalize(), s: 0.30 + R(i + 0.9) * 0.16, tone: (0.45 + 0.6 * (top ? 1 : y)) * (0.8 + 0.4 * R(i + 0.6)) }); }
-    const hm = new THREE.Mesh(this.leaves("hedge", hd), this.leafMat("hedge", 0.7));
-    hm.castShadow = hm.receiveShadow = true;
-    this.scene.add(im, hm);
-    this.add("dark", cube(0.7, 0.58, 85, -7.55, 0.42, -83), "#26331a"); this.goodluck();
-    this.add("dark", cube(1.5, 0.06, LEN - 40, -7.2, 0.19, -40 - (LEN - 40) / 2), "#4a3726");
-    // The college gate, set back from the crossing
-    for (const z of [-28.6, -37.4]) { this.add("plaster", cube(1.1, 4.4, 1.1, -10.9, 2.3, z), "#8d7a63"); this.add("plaster", cube(1.35, 0.22, 1.35, -10.9, 4.6, z), "#b9a88c"); this.add("plaster", new THREE.ConeGeometry(0.82, 0.75, 4).rotateY(0.785).translate(-10.9, 5.08, z), "#9c4a33"); }
-    this.add("plaster", cube(0.5, 0.95, 8, -10.9, 5.0, -33), "#cbbb9d");
-    this.board("फर्ग्युसन महाविद्यालय", "#5b1f1a", "#f3e3b8", 7.4, 0.78, -10.62, 5.0, -33, Math.PI / 2);
+    this.goodluck();
+    type Card = { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number };
+    const wall = (z: number) => z < -248 && inside(z, WEST);
+    // Ranade Institute's compound: a plain wall with railings, old blocks and trees behind
+    for (let z = -23; z > -238; z -= 5) { this.add("plaster", cube(0.3, 1.15, 4.96, -11.1, 0.75, z - 2.5), "#cdbf9f"); this.add("plaster", cube(0.42, 2.1, 0.42, -11.1, 1.2, z), "#b9a988"); for (let q = 1; q < 20; q++) this.add("metal", cube(0.022, 0.85, 0.022, -11.1, 1.75, z - q * 0.25), "#2b2f2e"); this.add("metal", cube(0.04, 0.05, 4.9, -11.1, 2.1, z - 2.5), "#2b2f2e"); }
+    // The college's tin fence, half eaten by creeper
+    for (const [a, b] of [[-248, -609], [-627, -LEN]]) for (let z = a; z > b; z -= CELL) { const e = Math.max(b, z - CELL); this.add("tin", new THREE.PlaneGeometry(z - e, 2.5).rotateY(Math.PI / 2).translate(-10.95, 1.42, (z + e) / 2), "#3f7a5a"); this.add("dark", cube(1.5, 0.06, z - e, -7.2, 0.19, (z + e) / 2), "#4a3726"); this.add("dark", cube(0.7, 0.58, z - e, -7.55, 0.42, (z + e) / 2), "#26331a"); }
+    for (let z = -248; z > -LEN; z -= 2.4) if (wall(z)) this.add("metal", cube(0.06, 2.6, 0.06, -11.0, 1.4, z), "#2c4a3a");
+    const ivy: Card[] = [], hd: Card[] = [], span = LEN - 248;
+    for (let i = 0; i < 17000; i++) { const z = -248.4 - R(i) * span; if (!wall(z)) continue; const cover = 0.35 + 0.65 * Math.abs(Math.sin(z * 0.075 + 1.2)) * (0.6 + 0.4 * Math.sin(z * 0.31)), drop = R(i + 0.4) ** 1.5 * 2.3 * cover; ivy.push({ p: new THREE.Vector3(-10.86 + R(i + 0.2) * 0.22 + (drop < 0.3 ? 0.14 : 0), 2.86 - drop + (R(i + 0.7) < 0.3 ? 0.2 : 0), z), n: new THREE.Vector3(0.82, 0.5, (R(i) - 0.5) * 0.4).normalize(), s: 0.5 + R(i + 0.9) * 0.38, tone: 0.65 + 0.6 * R(i + 0.5) }); }
+    for (let i = 0; i < 42000; i++) { const z = -248.4 - R(i + 0.1) * span; if (!wall(z)) continue; const f = R(i + 0.3), y = R(i + 0.5), top = f < 0.45, n = top ? new THREE.Vector3(0.1, 1, 0) : new THREE.Vector3(f < 0.8 ? 1 : -1, 0.35, 0), b = 0.09 * Math.sin(z * 2.1) + 0.05 * Math.sin(z * 5.3); hd.push({ p: new THREE.Vector3(top ? -7.55 + (R(i + 0.7) - 0.5) * 0.8 : n.x > 0 ? -7.12 + R(i + 0.8) * 0.05 : -7.98, top ? 0.84 + b + R(i) * 0.06 : 0.25 + y * 0.62, z), n: n.normalize(), s: 0.30 + R(i + 0.9) * 0.16, tone: (0.45 + 0.6 * (top ? 1 : y)) * (0.8 + 0.4 * R(i + 0.6)) }); }
+    this.foliage("ivy", ivy, 0.8); this.foliage("hedge", hd, 0.7);
+    this.gate();
+  }
+
+  /** The main gate: two tall pale posts carrying a gently curved stone-brown beam, black bollards in front, trees down the drive. */
+  private gate() {
+    const z = PLACES.gate, x = -11.4, beam = new THREE.Shape(), a = 5.6;
+    for (const e of [-1, 1]) { this.add("plaster", cube(0.85, 5.6, 1.0, x, 2.8, z + e * 4.6), "#cfc9ba"); this.add("plaster", cube(1.05, 0.7, 1.2, x, 0.35, z + e * 4.6), "#8b8578"); this.add("metal", cube(0.05, 1.5, 0.75, x + 0.46, 2.0, z + e * 4.6), "#7a4a3a"); this.add("dark", cube(0.6, 3.0, 2.2, x - 0.1, 1.5, z + e * 6.5), "#5d584e"); }
+    beam.moveTo(-a, 0); beam.quadraticCurveTo(0, 1.1, a, 0); beam.lineTo(a, 1.45); beam.quadraticCurveTo(0, 2.55, -a, 1.45); beam.closePath();
+    this.add("plaster", new THREE.ExtrudeGeometry(beam, { depth: 0.9, bevelEnabled: false, curveSegments: 24 }).rotateY(Math.PI / 2).translate(x - 0.45, 5.1, z), "#5f564b");
+    this.board("फर्ग्युसन महाविद्यालय", "#6a6055", "#f1ede2", 3.4, 0.62, x + 0.47, 6.28, z + 2.6, Math.PI / 2, 0.11); this.board("FERGUSSON COLLEGE", "#6a6055", "#f1ede2", 3.4, 0.62, x + 0.47, 6.28, z - 2.6, Math.PI / 2, -0.11);
+    this.add("plaster", new THREE.CylinderGeometry(0.42, 0.42, 0.06, 24).rotateZ(Math.PI / 2).translate(x + 0.47, 6.5, z), "#d8d2c2");
+    for (let q = -5; q <= 5; q++) { this.add("metal", new THREE.CylinderGeometry(0.11, 0.12, 0.95, 14).translate(-6.6, 0.48, z + q * 1.25), "#1a1b1d"); this.add("metal", new THREE.CylinderGeometry(0.113, 0.115, 0.09, 14).translate(-6.6, 0.78, z + q * 1.25), "#c33a22"); }
+    for (const e of [-1, 1]) for (let q = 0; q < 11; q++) this.add("metal", cube(0.035, 1.5, 0.035, x - 0.6 - q * 0.33, 0.95, z + e * 3.9), "#c9a63a");
+    this.add("dark", cube(60, 0.03, 8, -42, 0.02, z), "#6b655c");
+    this.add("plaster", cube(2, 2.6, 2, -14.5, 1.3, z - 7), "#d9cfb8"); this.add("tin", new THREE.PlaneGeometry(2.8, 2.8).rotateX(-Math.PI / 2).translate(-14.5, 2.75, z - 7), "#8a4a34");
   }
 
   private shopSide() {
@@ -350,9 +389,14 @@ export class FCRoad {
     const names: [string, string, string][] = [["कॉलेज कॅफे", "#1d1a18", "#f6c945"], ["DENIM ADDA", "#1a2f7a", "#ffffff"], ["चहा  वडापाव", "#c9240f", "#ffe75a"], ["मोमोज कॉर्नर", "#0d6b45", "#fff6d8"], ["FOOTWEAR  चप्पल", "#e9e4da", "#b3121b"], ["पुस्तक घर", "#7a1548", "#ffe2a0"], ["JUNK JEWELLERY", "#f2a7c3", "#5a1036"], ["सँडविच पॉइंट", "#f2b705", "#1a1a1a"], ["T-SHIRTS ₹199", "#d9201a", "#ffffff"], ["आईस्क्रीम", "#1f86c9", "#ffffff"], ["BAGS & BELTS", "#2b2b2e", "#ff8a1f"], ["झेरॉक्स  XEROX", "#ffd400", "#111111"]];
     const F = 12.7; // shop fronts
     const V = (g: Geo) => g;
-    while (z > -LEN + 20) {
-      const kind = i === 1 ? "wadeshwar" : i === 2 ? "roopali" : i === 4 ? "vaishali" : i === 0 ? "glass" : pick(["flats", "low", "flats", "offices", "low"], i * 7.3), w = kind === "vaishali" ? 16 : kind === "wadeshwar" ? 14 : kind === "roopali" ? 11 : kind === "low" ? 6 + R(i) * 4 : 11 + R(i) * 7, zc = z - w / 2, seed = i * 53;
-      if (kind === "vaishali") this.vaishali(F, zc, w); else if (kind === "wadeshwar") this.wadeshwar(F, zc, w);
+    const marks = [["wadeshwar", 26], ["roopali", 17], ["vaishali", 16]].map(([k, w]) => ({ k: k as "wadeshwar" | "roopali" | "vaishali", w: w as number, z: PLACES[k as "vaishali"] }));
+    while (z > -LEN + 8) {
+      const gap = EAST.find(([a], q) => q > 0 && z > a && z <= EAST[q - 1][1] + 0.5); if (gap) { z = gap[0]; continue; }
+      const next = marks.find((q) => q.z + q.w / 2 < z + 0.01), end = Math.max(next ? next.z + next.w / 2 : -LEN, EAST.find(([a, b]) => z <= a && z > b)![1]), room = z - end, here = next && room < 0.6 ? next : undefined;
+      if (here) z = here.z + here.w / 2;
+      const want = pick(["flats", "low", "flats", "offices", "low"], i * 7.3), base = want === "low" ? 6 + R(i) * 4 : 11 + R(i) * 7;
+      const kind = here ? here.k : i === 0 ? "glass" : want, w = here ? here.w : room - base < 6 ? room - 0.3 : base, zc = z - w / 2, seed = i * 53;
+      if (kind === "vaishali") this.vaishali(F, zc, w); else if (kind === "wadeshwar") this.wadeshwar(F, zc, w); else if (kind === "roopali") this.roopali(F, zc, w);
       else {
         const floors = kind === "low" ? 1 : kind === "glass" ? 5 : 2 + Math.floor(R(i + 3) * 3), fh = 3.15, H = 3.6 + (floors - 1) * fh + 0.4, D = 11;
         const wall = pick(["#e9dfca", "#d8c6a4", "#e6d2c6", "#c9d3cf", "#ddd9cf", "#d9b99a", "#c7cfdb"], seed);
@@ -364,7 +408,7 @@ export class FCRoad {
         const n = Math.max(1, Math.round(w / 4.3)), bw = (w - 0.3) / n;
         for (let k = 0; k <= n; k++) this.add("plaster", cube(0.5, 3.6, 0.32, back - 0.1, 1.8, zc - w / 2 + 0.15 + k * bw), wall);
         for (let k = 0; k < n; k++) {
-          const bz = zc - w / 2 + 0.15 + (k + 0.5) * bw, id = seed + k * 11, [t, bg, fg] = kind === "roopali" ? ([["रूपाली", "#f3c012", "#b3121b"], ["ROOPALI", "#f3c012", "#b3121b"], ["RESTAURANT", "#f3c012", "#b3121b"]] as [string, string, string][])[k % 3] : names[(i * 3 + k * 5) % names.length];
+          const bz = zc - w / 2 + 0.15 + (k + 0.5) * bw, id = seed + k * 11, [t, bg, fg] = names[(i * 3 + k * 5) % names.length];
           this.add("dark", cube(0.1, 3, bw, back + 3.4, 1.6, bz), "#3a322b"); this.add("dark", cube(3.6, 0.06, bw, back + 1.7, 3.0, bz), "#4a443d"); this.add("paver", cube(3.7, 0.08, bw, back + 1.7, 0.2, bz), "#cfc6b8");
           this.add("lamp", cube(1.7, 0.05, 0.1, back + 0.9, 2.93, bz), "#fff3dc"); this.interior(t, back, bz, bw, id);
           this.board(t, bg, fg, bw - 0.35, 0.85, back - 0.42, 3.42 + R(id) * 0.1, bz, -Math.PI / 2, 0); this.add("metal", cube(0.14, 0.92, bw - 0.3, back - 0.33, 3.42, bz), "#4b4a48");
@@ -394,7 +438,7 @@ export class FCRoad {
         if (floors > 1) { this.add("dark", new THREE.CylinderGeometry(0.7, 0.7, 1.35, 16).translate(back + 3, H + 1.4, zc + 1), "#141416"); this.add("plaster", cube(1.7, 0.7, 1.7, back + 3, H + 0.4, zc + 1), wall); this.board(names[(i * 5 + 2) % names.length][0], names[(i * 5 + 2) % names.length][1], names[(i * 5 + 2) % names.length][2], Math.min(7, w * 0.5), 1.0, back - 0.28, 3.6 + (floors - 1) * fh - 0.3, zc - w * 0.18, -Math.PI / 2); }
         else { this.add("tin", new THREE.PlaneGeometry(4.6, w).rotateX(-Math.PI / 2).rotateZ(0.13).translate(back + 1.2, 4.05, zc), pick(["#8a8f94", "#4f7fa8", "#9a5a3a"], seed)); }
       }
-      z -= w + 0.4 + R(i + 9) * 0.8; i++;
+      z -= w + (here ? 0.05 : Math.min(0.4 + R(i + 9) * 0.6, Math.max(0, room - w))); i++;
     }
   }
 
@@ -453,26 +497,51 @@ export class FCRoad {
     for (const e of [dz - 1.3, dz + 1.3, z - 1.2, z - 7.6]) { this.add("plaster", cube(0.38, 1.25, 0.38, x - 1.6, 0.8, e), white); this.add("plaster", cube(0.5, 0.1, 0.5, x - 1.6, 1.46, e), white); this.add("plaster", new THREE.SphereGeometry(0.2, 16, 12).translate(x - 1.6, 1.68, e), white); }
     this.add("plaster", cube(0.3, 0.6, 6.2, x - 1.6, 0.5, z - 4.4), "#8b8a80");
     const lv: { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number }[] = []; for (let q = 0; q < 1300; q++) { const n = new THREE.Vector3((R(q) - 0.5) * 1.6, R(q + 0.3), (R(q + 0.6) - 0.5) * 0.6).normalize(); lv.push({ p: new THREE.Vector3(x - 1.6 + n.x * 0.3, 0.95 + n.y * 0.42, z - 4.4 + (R(q + 0.8) - 0.5) * 6), n, s: 0.28, tone: 0.55 + R(q + 5) * 0.5 }); }
-    const pm = new THREE.Mesh(this.leaves("hedge", lv), this.leafMat("hedge", 0.7)); pm.castShadow = pm.receiveShadow = true; this.scene.add(pm);
+    this.foliage("hedge", lv, 0.7);
     for (let q = 0; q < 5; q++) { const tz = z - 7 + q * 1.5; this.add("plaster", cube(0.75, 0.05, 0.75, x + 0.5, 0.93, tz), "#f0ead8"); this.add("dark", cube(0.08, 0.72, 0.08, x + 0.5, 0.55, tz), "#46301c"); }
     for (let q = 0; q < 4; q++) this.add("lamp", cube(0.1, 0.06, 1.3, x + 1.4, 2.7, z - 6 + q * 3.8), "#fff0cc");
     this.board("मेनू  MENU", "#f7d21a", "#4a2408", 1.1, 0.42, x - 1.82, 1.9, dz + 1.3, -Math.PI / 2);
   }
 
-  /** Wadeshwar: a raised open deck under orange umbrellas, right on the pavement. */
+  /** Wadeshwar: one long orange band over an open front, a lime stripe under it, steel posts, garden umbrellas. */
   private wadeshwar(F: number, z: number, w: number) {
-    const x = F + 0.1;
-    this.add("plaster", cube(8, 7.6, w, x + 9.4, 3.9, z), "#d8c9ae"); this.add("warm", cube(0.2, 2.9, w - 1, x + 5.3, 1.9, z), "#a87a4c"); for (let q = 0; q < 5; q++) { this.add("glass", cube(0.08, 1.5, 1.7, x + 5.17, 2.0, z - w / 2 + 2 + q * 2.5), "#5a4a3a"); this.add("lamp", cube(0.1, 0.06, 1.1, x + 4.9, 3.3, z - w / 2 + 2 + q * 2.5), "#fff0cc"); } this.add("plaster", cube(1.6, 0.22, w, x + 4.9, 3.6, z), "#c9b893");
-    for (let q = 0; q < 4; q++) { this.add("glass", cube(0.1, 1.5, 1.9, x + 5.36, 5.6, z - w / 2 + 2 + q * 3.3), "#3f4c55"); this.add("plaster", cube(0.7, 0.1, 2.3, x + 5.1, 6.5, z - w / 2 + 2 + q * 3.3), "#c9b893"); }
-    this.add("dark", cube(5.4, 0.42, w - 0.4, x + 2.6, 0.38, z), "#5a3b22"); for (let q = 0; q < 22; q++) this.add("dark", cube(0.22, 0.03, w - 0.4, x + 0.05 + q * 0.245, 0.605, z), q % 3 ? "#7d5331" : "#6b4527");
-    for (let q = 0; q < 26; q++) if (q !== 12 && q !== 13) this.add("dark", cube(0.07, 0.85, 0.32, x, 1.02, z - w / 2 + 0.5 + q * 0.52), "#8a5a33");
-    this.add("dark", cube(0.14, 0.1, w * 0.45, x, 1.48, z - w * 0.26), "#4c2f1a"); this.add("dark", cube(0.14, 0.1, w * 0.45, x, 1.48, z + w * 0.26), "#4c2f1a");
-    for (let q = 0; q < 8; q++) {
-      const tx = x + 1.2 + (q % 2) * 2.3, tz = z - w / 2 + 1.9 + Math.floor(q / 2) * 3.4; this.add("plaster", new THREE.CylinderGeometry(0.45, 0.45, 0.05, 20).translate(tx, 1.32, tz), "#e6d3ae"); this.add("metal", new THREE.CylinderGeometry(0.035, 0.035, 2.5, 8).translate(tx, 1.85, tz), "#d9d9d6");
-      this.add("cloth", new THREE.ConeGeometry(1.45, 0.6, 8, 1, true).translate(tx, 3.15, tz), "#e8791c"); this.add("cloth", new THREE.CylinderGeometry(1.45, 1.45, 0.2, 8, 1, true).translate(tx, 2.75, tz), "#c95f10"); for (const e of [-0.72, 0.72]) { this.crowd(`sit_${R(q + e) > 0.45 ? "f" : "m"}${q % 2}`, tx, tz + e, e > 0 ? Math.PI : 0, look(q * 3 + (e > 0 ? 1 : 8), true), 0.2); this.add("dark", cube(0.42, 0.06, 0.42, tx, 1.03, tz + e), "#5a3820"); this.add("dark", cube(0.42, 0.5, 0.05, tx, 1.3, tz + e * 1.28), "#5a3820"); }
+    const x = F + 0.3, a = w / 2;
+    this.add("plaster", cube(9, 13.2, w - 1, x + 12.5, 6.6, z), "#d3d0c6"); for (let f = 0; f < 3; f++) for (let q = 0; q < 7; q++) { const wz = z - a + 2.2 + q * 3.55; this.add("glass", cube(0.1, 1.5, 1.9, x + 7.98, 6.6 + f * 3, wz), "#44525b"); this.add("plaster", cube(0.7, 0.1, 2.3, x + 7.7, 7.5 + f * 3, wz), "#bdb8aa"); }
+    this.add("warm", cube(0.2, 3, w - 1, x + 7.6, 1.8, z), "#b5532e"); for (let q = 0; q < 6; q++) { this.add("dark", cube(0.1, 1.4, 1.5, x + 7.46, 2.1, z - a + 2.6 + q * 4.1), "#3a2415"); this.add("lamp", cube(0.1, 0.06, 1.3, x + 6.9, 3.15, z - a + 2.6 + q * 4.1), "#fff0cc"); }
+    this.add("plaster", cube(8, 0.18, w - 0.6, x + 3.6, 3.32, z), "#d9d4c6"); this.add("paver", cube(8, 0.24, w - 0.4, x + 3.6, 0.2, z), "#9aa79c");
+    // The band
+    this.add("metal", cube(0.35, 1.5, w, x - 0.3, 4.2, z), "#e4561f"); this.add("metal", cube(0.4, 0.38, w, x - 0.3, 3.28, z), "#8cc63a"); this.add("metal", cube(0.42, 0.06, w, x - 0.3, 3.49, z), "#f3efe4");
+    this.board("wādeshwar", "#e4561f", "#ffffff", 7.2, 1.25, x - 0.49, 4.22, z + 5.6, -Math.PI / 2); this.board("वाडेश्वर", "#e4561f", "#ffffff", 5, 1.25, x - 0.49, 4.22, z - 7.6, -Math.PI / 2); this.board("indian restaurant", "#8cc63a", "#173d1c", 3.2, 0.32, x - 0.51, 3.28, z + 4.4, -Math.PI / 2);
+    for (let q = 0; q < 6; q++) { this.add("metal", cube(0.2, 3.1, 0.2, x - 0.1, 1.6, z - a + 0.4 + q * ((w - 0.8) / 5)), "#a4a9ab"); this.add("metal", new THREE.CylinderGeometry(0.02, 0.02, 1.1, 6).rotateZ(1.1).translate(x - 0.9, 5.2, z - a + 2.6 + q * 4.2), "#222"); this.add("dark", cube(0.2, 0.16, 0.3, x - 1.4, 5.0, z - a + 2.6 + q * 4.2), "#222"); }
+    // Low granite wall with green on top, open in the middle
+    const lv: { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number }[] = [];
+    for (const [c, l] of [[z + 8.2, 9], [z - 7.4, 10]]) { this.add("plaster", cube(0.45, 0.7, l, x - 0.1, 0.5, c), "#3e4f46"); for (let q = 0; q < l * 90; q++) { const n = new THREE.Vector3((R(q) - 0.5) * 1.4, R(q + 0.3), (R(q + 0.6) - 0.5) * 0.6).normalize(); lv.push({ p: new THREE.Vector3(x - 0.1 + n.x * 0.26, 0.9 + n.y * 0.3, c + (R(q + 0.8) - 0.5) * l), n, s: 0.3, tone: 0.55 + R(q + 5) * 0.6 }); } }
+    this.foliage("hedge", lv, 0.8);
+    for (let q = 0; q < 14; q++) {
+      const tx = x + 1.5 + (q % 2) * 2.8, tz = z - a + 2 + Math.floor(q / 2) * 3.7, col = ["#e8953a", "#e9dcb4", "#7fae4a"][Math.floor(R(q + 2) * 3)];
+      this.add("plaster", new THREE.CylinderGeometry(0.45, 0.45, 0.05, 20).translate(tx, 1.04, tz), "#d7b98a"); this.add("metal", new THREE.CylinderGeometry(0.035, 0.035, 2.3, 8).translate(tx, 1.45, tz), "#7a5a3a");
+      this.add("cloth", new THREE.ConeGeometry(1.35, 0.5, 8, 1, true).translate(tx, 2.78, tz), col); this.add("cloth", new THREE.CylinderGeometry(1.35, 1.35, 0.16, 8, 1, true).translate(tx, 2.46, tz), col);
+      for (const e of [-0.72, 0.72]) if (R(q + e * 3) > 0.15) { this.crowd(`sit_${R(q + e) > 0.45 ? "f" : "m"}${q % 3}`, tx, tz + e, e > 0 ? Math.PI : 0, look(q * 3 + (e > 0 ? 1 : 8), R(q + e) > 0.45), -0.1); this.add("dark", cube(0.42, 0.06, 0.42, tx, 0.74, tz + e), "#5a3820"); this.add("dark", cube(0.42, 0.5, 0.05, tx, 1.0, tz + e * 1.28), "#5a3820"); }
     }
-    this.add("dark", cube(0.12, 0.95, 5.6, x + 0.1, 3.75, z), "#3a2415"); for (const e of [-2.7, 2.7]) this.add("dark", cube(0.12, 3.6, 0.12, x + 0.1, 2.2, z + e), "#3a2415");
-    this.board("वाडेश्वर  Wadeshwar", "#3a2415", "#f7b13c", 5.4, 0.8, x + 0.03, 3.75, z, -Math.PI / 2);
+  }
+
+  /** Roopali: a broad cream gable over a red tiled skirt and a pale scalloped awning, potted plants all along the front. */
+  private roopali(F: number, z: number, w: number) {
+    const x = F + 0.7, a = w / 2, cream = "#e6dcc3", top = new THREE.Shape();
+    top.moveTo(-a, 0); top.lineTo(-a, 0.7); top.quadraticCurveTo(-a * 0.55, 1.05, -a * 0.35, 1.75); top.quadraticCurveTo(0, 2.55, a * 0.35, 1.75); top.quadraticCurveTo(a * 0.55, 1.05, a, 0.7); top.lineTo(a, 0); top.closePath();
+    this.add("plaster", new THREE.ExtrudeGeometry(top, { depth: 0.4, bevelEnabled: false, curveSegments: 20 }).rotateY(-Math.PI / 2).translate(x + 0.4, 4.0, z), cream);
+    const rim = new THREE.CatmullRomCurve3([[-a, 0.72], [-a * 0.6, 1.02], [-a * 0.35, 1.76], [0, 2.17], [a * 0.35, 1.76], [a * 0.6, 1.02], [a, 0.72]].map(([p, q]) => new THREE.Vector3(x - 0.02, 4.02 + q, z + p))); this.add("plaster", new THREE.TubeGeometry(rim, 50, 0.11, 8), "#b59a72");
+    this.board("Roopali", "#e6dcc3", "#6a3324", 4.6, 1.1, x - 0.06, 5.05, z, -Math.PI / 2);
+    this.add("plaster", cube(9, 4, w, x + 5.6, 2.0, z), "#d8ccb0"); this.add("warm", cube(0.16, 2.6, w - 0.8, x + 1.04, 1.5, z), "#8a5c38");
+    for (let q = 0; q < 4; q++) { this.add("dark", cube(0.2, 2.2, 2.0, x + 0.98, 1.35, z - a + 2.4 + q * 4.1), "#1f1712"); this.add("lamp", cube(0.08, 0.05, 1.1, x + 0.7, 2.75, z - a + 2.4 + q * 4.1), "#fff0cc"); }
+    this.add("tile", new THREE.PlaneGeometry(1.9, w).rotateX(-Math.PI / 2).rotateZ(0.6).translate(x - 0.35, 3.62, z)); this.m.tile.side = THREE.DoubleSide;
+    this.add("cloth", new THREE.PlaneGeometry(1.4, w - 0.4).rotateX(-Math.PI / 2).rotateZ(0.35).translate(x - 1.1, 2.75, z), "#e6dfcd"); for (let q = 0; q < (w - 0.4) / 0.36; q++) this.add("cloth", new THREE.CircleGeometry(0.18, 12, Math.PI, Math.PI).rotateY(-Math.PI / 2).translate(x - 1.76, 2.51, z - a + 0.4 + q * 0.36), "#efe9da");
+    for (const e of [-a + 0.4, -2.6, 2.6, a - 0.4]) this.add("plaster", cube(0.4, 2.9, 0.4, x - 0.3, 1.5, z + e), "#cdb994");
+    // Pots, palms and umbrellas between the door and the footpath
+    const lv: { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number }[] = [];
+    for (let k = 0; k < 26; k++) { const pz = z - a + 0.5 + k * ((w - 1) / 25); if (Math.abs(pz - z) < 1.3) continue; this.add("plaster", new THREE.CylinderGeometry(0.2, 0.14, 0.32, 12).translate(x - 2.35, 0.36, pz), "#b0522f"); for (let q = 0; q < 46; q++) { const n = new THREE.Vector3(R(q + k) - 0.5, R(q + k + 0.3) * 1.3, R(q + k + 0.6) - 0.5).normalize(); lv.push({ p: new THREE.Vector3(x - 2.35, 0.72, pz).addScaledVector(n, 0.3 + R(q) * 0.24), n, s: 0.3, tone: 0.5 + R(q + 5) * 0.6 }); } }
+    this.foliage("hedge", lv, 0.8);
+    [-6.2, -3.4, 3.4, 6.2].forEach((e, k) => { const c = ["#2458b0", "#1f8a57", "#e8e6de", "#2458b0"][k]; this.add("metal", new THREE.CylinderGeometry(0.03, 0.03, 2.3, 8).translate(x - 1.2, 1.35, z + e), "#d5d7d8"); this.add("cloth", new THREE.ConeGeometry(1.15, 0.4, 10, 1, true).translate(x - 1.3, 2.35, z + e), c); this.add("plaster", new THREE.CylinderGeometry(0.4, 0.4, 0.04, 18).translate(x - 1.2, 0.92, z + e), "#f0ece0"); for (const f of [-0.68, 0.68]) this.crowd(`sit_${k % 2 === (f > 0 ? 1 : 0) ? "f" : "m"}${k % 3}`, x - 1.2, z + e + f, f > 0 ? Math.PI : 0, look(k * 9 + (f > 0 ? 4 : 1), k % 2 === (f > 0 ? 1 : 0)), -0.2); });
   }
 
   private inside: Geo[] = [];
@@ -480,23 +549,20 @@ export class FCRoad {
   /** Queue one more copy of a sculpted figure. */
   private crowd(name: string, x: number, z: number, a: number, l: Look, y?: number, lean?: number) { const key = name + JSON.stringify(l); (this.bodies[key] ??= { name, look: l, at: [] }).at.push([x, z, a, y, lean]); }
   private setBodies() {
-    const o = new THREE.Object3D();
-    for (const b of Object.values(this.bodies)) {
-      const m = new THREE.InstancedMesh(sculpt(this.sc, b.name, b.look), this.bodyMat, b.at.length);
-      b.at.forEach(([x, z, a, y, lean], i) => { o.position.set(x, y ?? (x > 8.7 || (x < -6.15 && z < -0.6) ? 0.185 : 0), z); o.rotation.set(0, a, 0, "YXZ"); o.rotation.z = lean ?? 0; o.updateMatrix(); m.setMatrixAt(i, o.matrix); });
-      m.castShadow = m.receiveShadow = true; m.frustumCulled = false; this.scene.add(m);
-    }
+    const by: Record<string, { m: THREE.Matrix4; look: number }[]> = {}, o = new THREE.Object3D();
+    for (const b of Object.values(this.bodies)) { const row = this.palette.row(b.look); for (const [x, z, a, y, lean] of b.at) { o.position.set(x, y ?? ((x > 8.7 && inside(z, EAST)) || (x < -6.15 && inside(z, WEST)) ? 0.185 : 0), z); o.rotation.set(0, a, 0, "YXZ"); o.rotation.z = lean ?? 0; o.updateMatrix(); (by[b.name] ??= []).push({ m: o.matrix.clone(), look: row }); } }
+    for (const [name, list] of Object.entries(by)) this.scatter(sculpt(this.sc, name), this.bodyMat, list.map((q) => q.m), sculpt(this.sc, name, 1), (g, idx) => dress(g, idx.map((i) => list[i].look)));
   }
 
   private furniture() {
     const wires: number[] = [];
     let last: THREE.Vector3[] = [];
-    for (let i = 0; i < 10; i++) {
-      const z = 8 - i * 24;
+    for (let i = 0; i < 30; i++) {
+      const z = 8 - i * 24.3;
       for (const s of [-1, 1]) {
         const x = s < 0 ? -6.45 : 8.98;
         this.add("metal", new THREE.CylinderGeometry(0.075, 0.1, 3, 12).translate(x, 1.6, z), "#1c62b8"); this.add("metal", new THREE.CylinderGeometry(0.06, 0.075, 4.6, 12).translate(x, 5.4, z), "#eef1f3"); this.add("metal", new THREE.CylinderGeometry(0.035, 0.05, 2.2, 8).rotateZ(s * 1.35).translate(x - s * 1.02, 7.9, z), "#1c62b8"); this.add("metal", cube(0.62, 0.09, 0.24, x - s * 2.2, 8.12, z), "#dfe3e6");
-        if (i % 2 === 0) this.board(pick(["तरुणाई फेस्ट", "कॉलेज उत्सव", "PUNE  पुणे"], i + s), pick(["#4a1f8a", "#c93a12", "#0f5f9a"], i * 2 + s), "#ffffff", 1.7, 0.62, x - s * 0.44, 4.3, z, 0, Math.PI / 2);
+        if (i % 3 === 1) this.board(pick(["तरुणाई फेस्ट", "कॉलेज उत्सव", "PUNE  पुणे"], i + s), pick(["#4a1f8a", "#c93a12", "#0f5f9a"], i * 2 + s), "#ffffff", 1.7, 0.62, x - s * 0.44, 4.3, z, 0, Math.PI / 2);
       }
       const pts = [new THREE.Vector3(9.4, 7.6, z), new THREE.Vector3(9.4, 7.2, z), new THREE.Vector3(-6.6, 8.6, z + 5), new THREE.Vector3(12.9, 6.2, z)];
       if (last.length) pts.forEach((p, k) => { for (let q = 0; q < 12; q++) { const f = (t: number) => { const v = last[k].clone().lerp(p, t); v.y -= Math.sin(t * Math.PI) * (0.6 + k * 0.25); return v.toArray(); }; wires.push(...f(q / 12), ...f((q + 1) / 12)); } });
@@ -506,11 +572,11 @@ export class FCRoad {
     const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(wires, 3));
     this.scene.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: "#1c1b1a" })));
     // Bus stop on the college side, no-parking board nobody reads, dustbins
-    this.add("metal", cube(1.9, 0.12, 6, -9.5, 2.75, -52), "#2f3b45"); for (const q of [-54.8, -49.2]) this.add("metal", cube(0.09, 2.6, 0.09, -8.7, 1.45, q), "#2f3b45"); this.add("metal", cube(0.05, 1.7, 5.4, -10.3, 1.6, -52), "#53616c"); this.add("metal", cube(0.45, 0.06, 4.6, -9.9, 0.68, -52), "#b9bec2");
-    this.board("P  NO PARKING  वाहन लावू नये", "#124f9e", "#ffffff", 2.1, 0.62, 9.3, 2.5, -13, 0); this.add("metal", cube(0.06, 2.5, 0.06, 9.3, 1.3, -13.05), "#a9adb0");
-    for (const [x, z, c] of [[-8.3, -20, "#1f6b45"], [9.5, -27, "#1f6b45"], [9.4, 2.5, "#b01f1a"]] as [number, number, string][]) this.add("metal", cube(0.5, 0.95, 0.5, x, 0.68, z), c);
+    this.add("metal", cube(1.9, 0.12, 6, -9.5, 2.75, -664), "#2f3b45"); for (const q of [-666.8, -661.2]) this.add("metal", cube(0.09, 2.6, 0.09, -8.7, 1.45, q), "#2f3b45"); this.add("metal", cube(0.05, 1.7, 5.4, -10.3, 1.6, -664), "#53616c"); this.add("metal", cube(0.45, 0.06, 4.6, -9.9, 0.68, -664), "#b9bec2");
+    this.board("P  NO PARKING  वाहन लावू नये", "#124f9e", "#ffffff", 2.1, 0.62, 9.3, 2.5, -152, 0); this.add("metal", cube(0.06, 2.5, 0.06, 9.3, 1.3, -152.05), "#a9adb0");
+    for (const [x, z, c] of [[-8.3, -20, "#1f6b45"], [9.5, -60, "#1f6b45"], [9.4, 2.5, "#b01f1a"], [9.4, -205, "#1f6b45"], [9.4, -422, "#1f6b45"], [9.4, -560, "#1f6b45"]] as [number, number, string][]) this.add("metal", cube(0.5, 0.95, 0.5, x, 0.68, z), c);
     // A tea cart with an umbrella
-    const cz = -27.2, cx = 8.0; this.add("metal", cube(1.0, 0.85, 1.9, cx, 0.85, cz), "#2c6fa8"); this.add("metal", cube(1.15, 0.05, 2.1, cx, 1.3, cz), "#cfd2d3"); for (const e of [-0.7, 0.7]) this.add("dark", new THREE.TorusGeometry(0.3, 0.05, 8, 20).rotateY(Math.PI / 2).translate(cx - 0.55, 0.32, cz + e), "#1a1a1a"); this.add("metal", new THREE.CylinderGeometry(0.2, 0.24, 0.36, 16).translate(cx, 1.5, cz + 0.5), "#c7c9cb"); for (let k = 0; k < 9; k++) this.add("dark", new THREE.CylinderGeometry(0.035, 0.028, 0.09, 8).translate(cx - 0.3 + (k % 3) * 0.1, 1.37, cz - 0.5 + Math.floor(k / 3) * 0.1), "#c98a4a");
+    const cz = -262, cx = 8.0; this.add("metal", cube(1.0, 0.85, 1.9, cx, 0.85, cz), "#2c6fa8"); this.add("metal", cube(1.15, 0.05, 2.1, cx, 1.3, cz), "#cfd2d3"); for (const e of [-0.7, 0.7]) this.add("dark", new THREE.TorusGeometry(0.3, 0.05, 8, 20).rotateY(Math.PI / 2).translate(cx - 0.55, 0.32, cz + e), "#1a1a1a"); this.add("metal", new THREE.CylinderGeometry(0.2, 0.24, 0.36, 16).translate(cx, 1.5, cz + 0.5), "#c7c9cb"); for (let k = 0; k < 9; k++) this.add("dark", new THREE.CylinderGeometry(0.035, 0.028, 0.09, 8).translate(cx - 0.3 + (k % 3) * 0.1, 1.37, cz - 0.5 + Math.floor(k / 3) * 0.1), "#c98a4a");
     this.add("cloth", new THREE.ConeGeometry(1.55, 0.55, 10, 1, true).translate(cx, 2.75, cz), "#d9382a"); this.add("metal", new THREE.CylinderGeometry(0.025, 0.025, 2, 8).translate(cx, 1.9, cz), "#dddddd"); this.board("अमृततुल्य चहा", "#c9240f", "#ffe75a", 1.8, 0.5, cx - 0.53, 0.9, cz, -Math.PI / 2);
   }
 
@@ -569,22 +635,31 @@ export class FCRoad {
     let x = -19; for (let i = 0; i < 6; i++) { const w = 11 + R(i) * 6; block(x - w / 2, 18.5, w, 11, 2 + Math.floor(R(i + 3) * 3), tint[i % 6], i * 31); x -= w + 0.8; }
     x = -32; for (let i = 0; i < 5; i++) { const w = 12 + R(i + 9) * 5; block(x - w / 2, -9.5, w, 14, 2 + Math.floor(R(i + 5) * 3), tint[(i + 2) % 6], i * 17 + 5); x -= w + 0.8; }
     block(-108, 5, 12, 40, 4, tint[1], 77);
+    for (const q of [-390, -618]) { block(62, q, 10, 26, 4, tint[(-q) % 6], q); for (const e of [-1, 1]) for (let k = 0; k < 2; k++) block(34 + k * 14, q + e * 11, 13, 12, 2 + k, tint[(k + 3) % 6], q + k * 9 + e); }
+    for (let q = 0; q < 6; q++) block(-27 - R(q) * 5, -44 - q * 33, 12, 22, 2 + (q % 2), tint[(q + 1) % 6], q * 23 + 3); block(-60, -243, 14, 30, 3, tint[2], 41);
     this.add("paver", cube(100, 0.2, 2.2, -64, 0.08, 11.6), "#ddd5c6"); this.add("paver", cube(80, 0.2, 2, -68, 0.08, -1.4), "#ddd5c6");
   }
 
   private traffic() {
     const parked = (x: number, z: number, a: number, k: number, lean = 0.1) => { const m = R(k * 1.7 + 4) > 0.66; this.crowd(m ? "motorcycle" : "scooter", x, z, a, ride(Math.floor(R(k * 3.1) * 9), m), 0, lean); };
-    let k = 0;
-    for (let z = 9; z > -120; z -= 0.76 + R(z) * 0.2) { if ((z < -24.8 && z > -29.5) || (z < -29 && z > -36) || (z < -60 && z > -84) || R(k * 5.3) > 0.94) { k++; continue; } parked(7.5 + R(k) * 0.3, z, Math.PI / 2 - 0.42 + (R(k + 2) - 0.5) * 0.24, k); k++; }
-    for (let z = -40; z > -58; z -= 0.85) parked(-5.1 - 0.15 * R(z), z - 3, -Math.PI / 2 + 0.5, z);
+    let k = 0; const cars: Record<string, [number, number, number][]> = { "#e8e8e6": [], "#2b4a78": [], "#8f9499": [], "#8d1f1c": [] }, paints = Object.keys(cars);
+    // Two-wheelers nosed in nearly the whole way, a run of cars here and there
+    for (let z = 9; z > -LEN + 6; z -= 0.76 + R(z) * 0.2) {
+      k++; if (!inside(z, EAST, 2) || Math.abs(z + 262) < 2.6 || Math.abs(z + 180) < 3.5 || Math.abs(z + 606) < 4) continue;
+      if (Math.sin(z * 0.031 + 0.6) > 0.72 && !FRONTS.some((q) => Math.abs(z - q) < 15)) { if (R(k) > 0.80) { cars[paints[k % 4]].push([7.45, z - 2, Math.PI + (R(k) - 0.5) * 0.06]); z -= 4.3; } continue; }
+      if (R(k * 5.3) < 0.94) parked(7.5 + R(k) * 0.3, z, Math.PI / 2 - 0.42 + (R(k + 2) - 0.5) * 0.24, k);
+    }
     for (let x = -21; x > -70; x -= 0.9 + R(x) * 0.5) parked(x, 9.4, Math.PI + 0.3, x);
-    this.put(hatch("#e8e8e6"), [[7.45, -62.5, Math.PI], [7.4, -76.5, Math.PI + 0.03], [-2.6, -27, Math.PI + 0.02]]);
-    this.put(hatch("#2b4a78"), [[7.5, -67.2, Math.PI], [1.2, -58, Math.PI]]); this.put(hatch("#8f9499"), [[7.45, -71.9, Math.PI - 0.02], [-1.6, -74, Math.PI]]); this.put(hatch("#8d1f1c"), [[7.5, -81, Math.PI], [2.8, -96, Math.PI]]);
-    this.put(rickshaw(), [[3.5, -13.5, Math.PI - 0.16], [-4.2, -39, Math.PI + 0.1], [0.3, -44, Math.PI], [3.9, -70, Math.PI], [-5.0, -58, Math.PI]]);
-    this.put(cityBus(), [[-3.2, -92, Math.PI]]);
-    // Riders weaving through, some two up
-    const rs: [number, number, number, string, string | null][] = [[-1.4, -7.5, 0.03, "ride_m0", "pillion_f0"], [2.0, -19, -0.05, "ride_f0", null], [-3.6, -16, 0.05, "ride_m1", "pillion_m0"], [2.5, -31, 0, "ride_m0", null], [-0.5, -36, 0.04, "ride_f0", "pillion_f1"], [-3.0, -49, 0, "ride_m1", null], [1.9, -52, -0.04, "ride_m0", "pillion_f1"], [-1.4, -63, 0, "ride_f0", null], [3.6, -45, 0.02, "ride_m1", "pillion_f0"]];
-    rs.forEach(([x, z, a, r, p], i) => { this.crowd("scooter", x, z, Math.PI + a, ride(i * 2 + 1, false), 0); this.crowd(r, x, z, Math.PI + a, look(i * 13 + 2, r.includes("_f")), 0); if (p) this.crowd(p, x, z, Math.PI + a, look(i * 7 + 5, p.includes("_f")), 0); });
+    const autos: [number, number, number][] = [], lanes = [-3.9, -0.1, 3.7], who = ["ride_m0", "ride_f0", "ride_m1"], back = ["pillion_f0", "pillion_m0", "pillion_f1"];
+    for (let i = 0, z = -13; z > -LEN + 10; i++, z -= 6 + R(i) * 7) {
+      const x = lanes[Math.floor(R(i * 1.9) * 3)] + (R(i + 2) - 0.5) * 1.2, t = R(i * 2.3), a = (R(i + 6) - 0.5) * 0.1;
+      if (Math.abs(z + 606) < 5 || Math.abs(z + 180) < 5) continue;
+      if (t < 0.2) cars[paints[i % 4]].push([x, z, Math.PI + a]); else if (t < 0.42) autos.push([x, z, Math.PI + a * 2]);
+      else { this.crowd("scooter", x, z, Math.PI + a, ride(i * 2 + 1, false), 0); const r = who[i % 3]; this.crowd(r, x, z, Math.PI + a, look(i * 13 + 2, r.includes("_f")), 0); if (R(i + 8) > 0.45) { const p = back[i % 3]; this.crowd(p, x, z, Math.PI + a, look(i * 7 + 5, p.includes("_f")), 0); } }
+    }
+    for (const [c, at] of Object.entries(cars)) for (const [x, z, a] of at) this.crowd("car", x, z, a, { ...ride(0, false), [PART.paint]: [c, K.paint], [PART.visor]: ["#1a2226", K.glass] }, 0);
+    this.put(rickshaw(), [...autos, [-4.9, -630, Math.PI], [-4.9, -634, Math.PI], [-4.9, -254, Math.PI], [7.2, -390, Math.PI / 2]]);
+    this.put(cityBus(), [[-3.4, -112, Math.PI], [-3.6, -350, Math.PI], [-4.2, -655, Math.PI]]);
   }
 
   private people() {
@@ -599,23 +674,29 @@ export class FCRoad {
     const pair = (x: number, z: number, a: number, pose: Pose = "walk") => { const s = 0.29; add(pose, x + Math.cos(a) * s, z - Math.sin(a) * s, a + 0.16, false); add(pose, x - Math.cos(a) * s, z + Math.sin(a) * s, a - 0.16, true); };
     // Outside Goodluck
     ring(-9.4, -5.2, 4); ring(-10.2, -10.4, 5, 0.75); ring(-8.6, -15.2, 3); pair(-9.4, -1.9, 2.6); pair(-8.2, -18.5, 0.1); pair(-10.6, -13.6, 1.4, "chat"); add("phone", -7.7, -8, 1.5); pair(-14.8, -0.9, 1.3);
-    // Wadeshwar's deck edge, Roopali's door, the tea cart
-    ring(10.6, 3.6, 4); ring(11.3, -8.4, 4); ring(10.5, -14.6, 3); ring(11.2, -21.3, 5, 0.75); ring(6.7, -27.2, 5, 0.7, "chai"); ring(9.9, -28.6, 4, 0.62, "chai"); ring(10.8, -34.5, 4);
+    trio(-9.3, -3.4, 0.05); trio(-9.2, -21.6, 3.2); ring(10.6, 3.6, 4); trio(10.2, 1.0, 0.1); pair(4.6, -17.5, 1.7);
+    const W = PLACES.wadeshwar, RO = PLACES.roopali, VA = PLACES.vaishali, GA = PLACES.gate;
+    // Wadeshwar: circles all along the front
+    for (const [d, n] of [[11, 4], [6, 5], [1, 3], [-4, 5], [-9, 4], [-12, 3]]) ring(10.4 + R(d) * 0.7, W + d, n, n > 4 ? 0.75 : 0.62); trio(9.6, W + 14, 3.1);
+    // Roopali and the tea cart just past it
+    ring(10, RO + 6, 4); ring(9.9, RO - 5, 5, 0.75); pair(10.2, RO, 1.6, "chat"); ring(6.7, -262, 5, 0.7, "chai"); ring(9.9, -263.4, 4, 0.62, "chai"); ring(10.8, -268, 4);
     // The wait for a table at Vaishali
-    for (let i = 0; i < 22; i++) add(pick(["stand", "chat", "phone", "chat"], i * 1.7), 9.6 + R(i + 4) * 1.5, -39.5 - i * 0.5 - R(i) * 0.2, R(i + 8) > 0.5 ? 1.57 + (R(i) - 0.5) : R(i + 2) * 6.28);
+    for (let i = 0; i < 26; i++) add(pick(["stand", "chat", "phone", "chat"], i * 1.7), 9.5 + R(i + 4) * 1.4, VA + 8 - i * 0.6 - R(i) * 0.2, R(i + 8) > 0.5 ? 1.57 + (R(i) - 0.5) : R(i + 2) * 6.28);
+    // College gate: classes just out
+    for (const [d, n, x] of [[9.5, 5, -9.2], [-9.5, 4, -9], [2.5, 4, -9.6], [-2.6, 3, -9.4], [14, 4, -9.4], [-14, 5, -9.2], [6, 4, 10.4], [-8, 4, 10.6]]) ring(x, GA + d, n, n > 4 ? 0.75 : 0.62); trio(-13.5, GA - 1, 1.5); trio(-17, GA + 1.6, 1.6); pair(-15, GA - 2.6, -1.6);
+    for (const q of [-606, -180]) { pair(-3.7, q, 1.57); trio(0.6, q - 0.4, -1.55); add("walk", 4.3, q + 0.6, 1.6); }
     // On parked scooters, side on, with friends standing opposite
-    for (const z of [2.2, -5.1, -11.6, -17.8, -36.8, -42, -47.5]) { for (let i = 0; i < 2 + (R(z) > 0.5 ? 1 : 0); i++) add("sit", 7.02 + R(z + i) * 0.08, z + i * 0.7, -Math.PI / 2 + (i ? -0.25 : 0.25), i === 1); if (R(z + 1) > 0.2) pair(6.15, z + 0.4, Math.PI / 2, "chat"); }
-    // Couples and strollers, both ways
-    for (let i = 0; i < 34; i++) { const e = R(i + 0.5) > 0.3, z = 8 - R(i * 2.3) * 105, x = e ? 9.4 + R(i + 6) * 2.3 : -8.6 - R(i + 6) * 1.7; if (!e && z > -1) continue; const a = (R(i + 9) > 0.5 ? 0 : Math.PI) + (R(i + 3) - 0.5) * 0.3; if (i % 4) pair(x, z, a); else add("walk", x, z, a); }
-    for (let i = 0; i < 7; i++) ring(e2(i), -52 - i * 8, 3 + (i % 3));
-    trio(-9.3, 0.0 - 3.4, 0.05); trio(10.3, -18.4, 3.1); trio(-9.2, -21.6, 3.2); trio(10.2, 1.0, 0.1); trio(10.4, -31.6, 0.05); trio(2.2, -33.2, 1.5);
-    // Crossing over, as everyone does
-    pair(-3.7, -31.7, 1.57); pair(1.5, -32.4, -1.5); add("walk", 4.3, -31.9, 1.6); pair(4.6, -17.5, 1.7); add("walk", -4.6, -24, -1.4);
-    function e2(i: number) { return i % 2 ? 10.8 : -9.3; }
+    const seats = [2.2, -5.1, -11.6, -17.8]; for (let q = -30; q > -LEN + 10; q -= 13 + R(q) * 9) seats.push(q); for (const d of [9, 4.4, -1.8, -7.5]) seats.push(W + d, VA + d);
+    for (const z of seats) { if (!inside(z, EAST, 3) || (Math.sin(z * 0.031 + 0.6) > 0.66 && !FRONTS.some((q) => Math.abs(z - q) < 11)) || Math.abs(z + 262) < 5) continue; for (let i = 0; i < 2 + (R(z) > 0.5 ? 1 : 0); i++) add("sit", 7.02 + R(z + i) * 0.08, z + i * 0.7, -Math.PI / 2 + (i ? -0.25 : 0.25), i === 1); if (R(z + 1) > 0.2) pair(6.15, z + 0.4, Math.PI / 2, "chat"); }
+    // Couples, strollers and circles the whole way along
+    for (let i = 0, z = -26; z > -LEN + 6; i++, z -= 2.2 + R(i) * 2.6) {
+      const e = R(i + 0.5) > 0.3, a = (R(i + 9) > 0.5 ? 0 : Math.PI) + (R(i + 3) - 0.5) * 0.3, x = e ? 9.5 + R(i + 6) * 1.9 : -8.7 - R(i + 6) * 1.5; if (!inside(z, e ? EAST : WEST, 1.5)) continue;
+      const t = R(i * 1.7 + 2); if (t < 0.42) pair(x, z, a); else if (t < 0.56) add("walk", x, z, a); else if (t < 0.68) trio(e ? 10.3 : -9.3, z, a); else if (t < 0.9) ring(x, z, 3 + (i % 3)); else add("phone", x, z, a);
+    }
   }
 
   private me() {
-    for (const [n, l] of [["motorcycle", ride(2, true)], ["moto_m0", { ...look(3), 5: ["#2f5f8c", K.checks], 6: ["#2c3c5e", K.denim], 9: ["#7a2a20", K.cloth], 14: ["#d9d6cd", K.paint] }]] as [string, Look][]) { const x = new THREE.Mesh(sculpt(this.sc, n, l), this.bodyMat); x.castShadow = x.receiveShadow = true; this.rider.add(x); }
+    for (const [n, l] of [["motorcycle", ride(2, true)], ["moto_m0", { ...look(3), 5: ["#2f5f8c", K.checks], 6: ["#2c3c5e", K.denim], 9: ["#7a2a20", K.cloth], 14: ["#d9d6cd", K.paint] }]] as [string, Look][]) { const x = new THREE.InstancedMesh(dress(sculpt(this.sc, n), [this.palette.row(l)]), this.bodyMat, 1); x.setMatrixAt(0, new THREE.Matrix4()); x.frustumCulled = false; x.castShadow = x.receiveShadow = true; this.rider.add(x); }
     this.rider.position.set(0.6, 0, 1.5);
     this.rider.rotation.set(0, Math.PI - 0.05, 0.05);
     this.scene.add(this.rider);
@@ -624,6 +705,10 @@ export class FCRoad {
   render(w: number, h: number, eye: [number, number, number], look: [number, number, number], fov = 52) {
     this.camera.aspect = w / h; this.camera.fov = fov; this.camera.updateProjectionMatrix();
     this.camera.position.set(...eye); this.camera.lookAt(...look);
+    const e = new THREE.Vector3(...eye), d = new THREE.Vector3(...look).sub(e).normalize();
+    // Keep the shadow box ahead of the camera, moving in whole steps so edges don't crawl
+    const cz = Math.round((e.z + d.z * 38) / 2) * 2; this.sun.target.position.set(0, 0, cz); this.sun.position.copy(SUN).multiplyScalar(90).add(this.sun.target.position); this.sun.target.updateMatrixWorld();
+    for (const c of this.cells) { const q = Math.max(0, Math.abs(c.z - e.z) - (c.near < 0 && c.far === 260 ? c.r : 0)); c.m.visible = c.near < 0 ? q < c.far : q >= c.near && q < c.far; }
     if (!this.composer) {
       const c = new EffectComposer(this.r, new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(w, h, THREE.FloatType) }));
       c.setPixelRatio(1); c.setSize(w, h); c.addPass(new RenderPass(this.scene, this.camera));
@@ -647,15 +732,6 @@ function ride(n: number, moto: boolean): Look {
   const c = moto ? ["#16181b", "#16181b", "#6e141b", "#1b2c4f", "#2a2c30", "#16181b"] : ["#8f9499", "#a9acad", "#2b2d31", "#6b1a22", "#24365c", "#9a9fa3", "#b4b2ab", "#3e4a52", "#7d2b2f"], P = PART;
   return { [P.paint]: [c[n % c.length], K.paint], [P.trim]: ["#1c1d1f", K.matte], [P.seat]: ["#191819", K.matte], [P.silver]: ["#aeb1b5", K.metal], [P.engine]: ["#4c4f53", K.metal], [P.lamp]: ["#dfe6ea", K.glass], [P.tail]: ["#a8140c", K.lit], [P.amber]: ["#cf6f12", K.matte], [P.plate]: ["#e9e6da", K.matte], [P.tyre]: ["#141416", K.matte], [P.disc]: ["#a0a3a7", K.metal] };
 }
-function hatch(c: string) {
-  const g: Geo[] = [
-    paint(hull([[-1.80, 0.34], [-1.84, 0.62], [-1.76, 0.93], [-0.9, 0.98], [0.72, 0.96], [1.62, 0.80], [1.84, 0.62], [1.82, 0.34]], 1.64, 0.16, true), c, 0, 0.42), paint(hull([[-1.66, 0.95], [-1.42, 1.40], [-1.0, 1.47], [0.02, 1.47], [0.32, 1.38], [0.92, 0.95]], 1.44, 0.16, true), "#141a1f", 0, 1),
-    paint(hull([[-1.45, 1.405], [-1.0, 1.475], [0.04, 1.475], [0.24, 1.41], [0.0, 1.50], [-1.0, 1.515]], 1.30, 0.05), c, 0, 0.42), paint(box(1.6, 0.16, 0.12, 0, 0.42, 1.87), "#26282b"), paint(box(1.6, 0.18, 0.12, 0, 0.42, -1.87), "#26282b"), paint(box(0.52, 0.12, 0.02, 0, 0.62, -1.93), "#efece2"), paint(box(0.9, 0.12, 0.04, 0, 0.62, 1.87), "#17181a", 0, 0.5),
-  ];
-  for (const k of [-1, 1]) { g.push(paint(box(0.24, 0.26, 0.07, k * 0.68, 0.82, -1.85), "#b0140e", 0.3), paint(box(0.32, 0.14, 0.08, k * 0.62, 0.72, 1.82), "#eef3f5", 0.2, 1), paint(ball(0.1, k * 0.92, 1.0, 0.62, 0.7, 0.7, 1), c, 0, 0.4)); for (const z of [-0.62, 0.18]) g.push(paint(box(0.03, 0.44, 0.07, k * 0.745, 1.2, z), c, 0, 0.4)); for (const z of [-1.12, 1.14]) g.push(paint(new THREE.CylinderGeometry(0.36, 0.36, 0.06, 24).rotateZ(Math.PI / 2).translate(k * 0.795, 0.33, z), "#0c0c0d"), ...wheel(0.3, 0.2, k * 0.74, z)); }
-  return join(g);
-}
-
 function rickshaw() {
   const K = "#151515", Y = "#e9a514", g: Geo[] = [
     paint(hull([[-1.32, 0.34], [-1.36, 0.92], [-0.42, 0.92], [-0.40, 0.36], [0.34, 0.36], [0.36, 0.60], [0.86, 0.62], [1.05, 0.40], [0.9, 0.3]], 1.24, 0.06), K, 0, 0.3), paint(box(1.29, 0.11, 0.96, 0, 0.96, -0.89), Y, 0, 0.2), paint(hull([[0.72, 0.42], [1.24, 0.46], [1.16, 0.98], [0.86, 1.04], [0.78, 0.9]], 1.02, 0.14, true), Y, 0, 0.35),
