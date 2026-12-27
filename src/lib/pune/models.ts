@@ -19,13 +19,13 @@ export function paint(g: G, hex: string, glow = 0, shine = 0) {
   n.setAttribute("fx", new THREE.BufferAttribute(fx, 2));
   return n;
 }
-const box = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
-const wheel = (r: number, w: number, x: number, z: number) => [
+export const box = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+export const wheel = (r: number, w: number, x: number, z: number) => [
   paint(new THREE.TorusGeometry(r - w * 0.42, w * 0.46, 8, 22).rotateY(Math.PI / 2).translate(x, r, z), "#101012"),
   paint(new THREE.CylinderGeometry(r * 0.55, r * 0.55, w * 0.6, 14).rotateZ(Math.PI / 2).translate(x, r, z), "#8d9095", 0, 0.7),
 ];
 /** A side profile (z forward, y up) pulled out to width w, with softened edges. */
-const hull = (pts: [number, number][], w: number, bevel = 0.06) => {
+export const hull = (pts: [number, number][], w: number, bevel = 0.06) => {
   const s = new THREE.Shape(pts.map(([z, y]) => new THREE.Vector2(z, y)));
   return new THREE.ExtrudeGeometry(s, { depth: w - bevel * 2, bevelEnabled: true, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, curveSegments: 6 })
     .translate(0, 0, -(w - bevel * 2) / 2).rotateY(-Math.PI / 2);
@@ -86,13 +86,13 @@ export function car(hex: string) {
   ]);
 }
 
-const limb = (a: [number, number, number], b: [number, number, number], r: number, r2 = r) => {
+export const limb = (a: [number, number, number], b: [number, number, number], r: number, r2 = r) => {
   const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b);
   const g = new THREE.CylinderGeometry(r2, r, A.distanceTo(B), 10, 1);
   const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize());
   return g.applyQuaternion(q).translate(...A.add(B).multiplyScalar(0.5).toArray());
 };
-const ball = (r: number, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1) => new THREE.SphereGeometry(r, 18, 14).scale(sx, sy, sz).translate(x, y, z);
+export const ball = (r: number, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1) => new THREE.SphereGeometry(r, 18, 14).scale(sx, sy, sz).translate(x, y, z);
 
 export function person(shirt: string, legs: string, umbrella?: string) {
   const p = [

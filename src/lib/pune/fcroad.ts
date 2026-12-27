@@ -1,0 +1,596 @@
+import * as THREE from "three";
+import { mergeGeometries, toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { ball, bike, box, hull as slab, join, paint, paintedMaterial, wheel } from "./models";
+import { human, limb, type Pose } from "./people";
+
+// One stretch of FC Road, from the Goodluck Chowk end towards the college gate. Metres.
+// x runs east (shops), -x is the college side. The road is one-way, running along -z.
+// The eating places follow how the real ones look; the smaller shops are made up.
+
+const R = (n: number) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+const pick = <T,>(a: T[], n: number) => a[Math.floor(R(n) * a.length) % a.length];
+export const LEN = 230;
+const SUN = new THREE.Vector3(-0.62, 0.70, 0.36).normalize();
+type Geo = THREE.BufferGeometry;
+
+/** A pressed-metal shape: the outline is rounded off and lit smoothly. */
+const hull = (pts: [number, number][], w: number, bevel = 0.06, soft = false) => {
+  if (!soft) return slab(pts, w, bevel);
+  const c = new THREE.SplineCurve(pts.concat([pts[0]]).map(([a, b]) => new THREE.Vector2(a, b))).getPoints(pts.length * 5).slice(0, -1);
+  const g = slab(c.map((v) => [v.x, v.y] as [number, number]), w, bevel);
+  return toCreasedNormals(g, 0.75);
+};
+
+/** Give any geometry UVs in metres, picked by which way each face looks, and a tint. */
+function metres(g: Geo, hex = "#ffffff") {
+  const n = g.index ? g.toNonIndexed() : g;
+  if (!n.attributes.normal) n.computeVertexNormals();
+  const p = n.attributes.position, m = n.attributes.normal, uv = new Float32Array(p.count * 2), col = new Float32Array(p.count * 3);
+  const c = new THREE.Color(hex);
+  for (let i = 0; i < p.count; i++) {
+    const ax = Math.abs(m.getX(i)), ay = Math.abs(m.getY(i)), az = Math.abs(m.getZ(i));
+    if (ay > ax && ay > az) uv.set([p.getX(i), p.getZ(i)], i * 2);
+    else if (ax > az) uv.set([p.getZ(i), p.getY(i)], i * 2);
+    else uv.set([p.getX(i), p.getY(i)], i * 2);
+    col.set([c.r, c.g, c.b], i * 3);
+  }
+  n.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  n.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  for (const k of Object.keys(n.attributes)) if (!["position", "normal", "uv", "color"].includes(k)) n.deleteAttribute(k);
+  return n;
+}
+const cube = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+
+export class FCRoad {
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(52, 1, 0.1, 900);
+  private t: Record<string, THREE.Texture> = {};
+  private m: Record<string, THREE.Material> = {};
+  private batch: Record<string, Geo[]> = {};
+  private boards: { text: string; bg: string; fg: string; w: number; h: number; m: THREE.Matrix4 }[] = [];
+  private paintMat!: THREE.MeshStandardMaterial;
+  rider = new THREE.Group();
+
+  constructor(private r: THREE.WebGLRenderer) {
+    r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.toneMappingExposure = 1.02;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = THREE.PCFShadowMap;
+  }
+
+  async load(locate: (f: string) => string) {
+    const L = new THREE.TextureLoader();
+    const get = async (k: string, file: string, size: number, srgb = true) => {
+      const t = await L.loadAsync(locate(file));
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(1 / size, 1 / size);
+      t.anisotropy = 12;
+      if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+      this.t[k] = t;
+    };
+    await Promise.all([
+      ...([["asphalt", 4], ["plaster", 3.4], ["paver", 2], ["bark", 1.2], ["tile", 2]] as [string, number][]).flatMap(([k, s]) => [get(k, `${k}.jpg`, s), get(`${k}_n`, `${k}_n.jpg`, s, false)]),
+      ...["rain", "ivy", "hedge"].map((k) => get(`leaf_${k}`, `leaf_${k}.webp`, 1)),
+    ]);
+    this.sky();
+    this.materials();
+    this.ground();
+    this.collegeSide();
+    this.shopSide();
+    this.trees();
+    this.furniture();
+    this.traffic();
+    this.people();
+    this.me();
+    this.flush();
+  }
+
+  private sky() {
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(700, 32, 20), new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { s: { value: SUN } },
+      vertexShader: "varying vec3 d;void main(){d=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
+      fragmentShader: `varying vec3 d;uniform vec3 s; float h(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);} float n(vec2 x){vec2 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+        void main(){vec3 v=normalize(d);float y=max(v.y,0.);vec3 c=mix(vec3(1.0,.90,.74),vec3(.14,.36,.84),pow(y,.45));float g=max(dot(v,s),0.);c+=vec3(1.,.82,.55)*(pow(g,7.)*.42+pow(g,90.)*1.6);
+        vec2 p=v.xz/(y+.2)*1.3;float f=n(p)*.5+n(p*2.1)*.27+n(p*4.3)*.15+n(p*9.)*.08;c=mix(c,vec3(1.12,1.06,.98),smoothstep(.55,.80,f)*.55*smoothstep(.02,.2,y));gl_FragColor=vec4(c,1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        }`,
+    }));
+    this.scene.add(dome);
+    // Light for reflections and shade: warm ground, green canopy, bright gaps of sky
+    const e = new THREE.Scene();
+    e.background = new THREE.Color("#7f8b78");
+    const slab = (x: number, y: number, z: number, w: number, h: number, c: string, k: number) => {
+      const q = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(k), side: THREE.DoubleSide }));
+      q.position.set(x, y, z); q.lookAt(0, 0, 0); e.add(q);
+    };
+    slab(0, 9, 0, 5, 18, "#cfe2ff", 2.6); slab(0, 3.5, 11, 12, 6, "#ffeccb", 2.1); slab(0, 3.5, -11, 12, 6, "#e6efff", 1.9); slab(0, -5, 0, 26, 26, "#6d6257", 0.9); slab(-7, 7, 4, 2.4, 2.4, "#fff0d0", 14);
+    const pm = new THREE.PMREMGenerator(this.r);
+    this.scene.environment = pm.fromScene(e, 0.05).texture;
+    this.scene.environmentIntensity = 0.62;
+    this.scene.fog = new THREE.FogExp2("#d9cfba", 0.0042);
+    const sun = new THREE.DirectionalLight("#ffe3b8", 6.4);
+    sun.position.copy(SUN).multiplyScalar(90).add(new THREE.Vector3(0, 0, -42));
+    sun.target.position.set(0, 0, -42);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(4096, 4096);
+    Object.assign(sun.shadow.camera, { left: -62, right: 62, top: 50, bottom: -50, near: 10, far: 170 });
+    sun.shadow.bias = -0.0003;
+    sun.shadow.normalBias = 0.05;
+    sun.shadow.radius = 2.4;
+    this.scene.add(sun, sun.target, new THREE.HemisphereLight("#dfeaff", "#7a6a52", 0.38));
+  }
+
+  private materials() {
+    const std = (k: string, rough: number, nk = 0.8) => new THREE.MeshStandardMaterial({ map: this.t[k], normalMap: this.t[`${k}_n`], normalScale: new THREE.Vector2(nk, nk), vertexColors: true, roughness: rough });
+    this.m = {
+      plaster: Object.assign(std("plaster", 0.93), { color: new THREE.Color(1.75, 1.72, 1.66) }), paver: std("paver", 0.95), bark: std("bark", 0.96, 1.2), tile: std("tile", 0.85, 1),
+      metal: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 }),
+      dark: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), lamp: new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(2.4, 2.3, 2.1) }),
+      cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }),
+      glass: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.07, metalness: 0.75, envMapIntensity: 1.7 }),
+    };
+    // Tin sheet: ribs, rust and a few posters are worked out from the UVs
+    const tin = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.15, map: this.t.plaster, side: THREE.DoubleSide });
+    tin.onBeforeCompile = (s) => {
+      s.fragmentShader = s.fragmentShader.replace("#include <map_fragment>", `vec2 q=vMapUv*3.4; vec3 g=texture2D(map,vMapUv*vec2(1.,.8)).rgb; diffuseColor.rgb*=mix(.62,1.06,g.r); float rib=fract(q.x*4.2); diffuseColor.rgb*=.72+.36*smoothstep(.0,.3,rib)*smoothstep(1.,.7,rib); diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.20,.10,.05),smoothstep(.55,.30,q.y)*.55*g.g); diffuseColor.rgb*=.93+.07*step(.03,fract(q.x/2.4));`)
+        .replace("#include <normal_fragment_maps>", "{float a=(fract(vMapUv.x*3.4*4.2)-.5)*1.5; normal=normalize(normal+vec3(dFdx(vMapUv.x)>0.?a*.55:-a*.55,0.,0.));}");
+    };
+    this.m.tin = tin;
+    this.paintMat = paintedMaterial(null);
+    this.paintMat.envMapIntensity = 1;
+    this.paintMat.roughness = 0.42;
+    this.paintMat.side = THREE.DoubleSide;
+  }
+
+  private add(k: string, g: Geo, hex?: string) { (this.batch[k] ??= []).push(metres(g, hex)); }
+
+  private flush() {
+    for (const [k, list] of Object.entries(this.batch)) {
+      const mesh = new THREE.Mesh(mergeGeometries(list)!, this.m[k]);
+      mesh.castShadow = mesh.receiveShadow = true;
+      this.scene.add(mesh);
+    }
+    // All shop boards share one picture
+    const c = document.createElement("canvas"), W = 1024, H = 128, n = this.boards.length;
+    c.width = W * 2; c.height = H * Math.ceil(n / 2);
+    const g = c.getContext("2d")!;
+    const geos = this.boards.map((b, i) => {
+      const x = (i % 2) * W, y = Math.floor(i / 2) * H;
+      g.save(); g.beginPath(); g.rect(x, y, W, H); g.clip();
+      g.fillStyle = b.bg; g.fillRect(x, y, W, H);
+      const px = Math.min(1, (b.w / b.h) / 8);
+      g.fillStyle = b.fg; g.textAlign = "center"; g.textBaseline = "middle"; g.font = '800 88px "Baloo 2","Nirmala UI",sans-serif';
+      g.translate(x + W / 2, y + H * 0.56); g.scale(1 / px, 1); g.fillText(b.text, 0, 0, W * px * 0.92); g.restore();
+      g.globalAlpha = 0.16; for (let k = 0; k < 26; k++) { g.fillStyle = R(k + i) > 0.5 ? "#000" : "#6b5a40"; g.fillRect(x + R(k + i * 3) * W, y, 1 + R(k) * 5, H * R(k + 9)); } g.globalAlpha = 1;
+      const q = new THREE.PlaneGeometry(b.w, b.h), uv = q.attributes.uv;
+      for (let k = 0; k < 4; k++) uv.setXY(k, (x + uv.getX(k) * (W - 4) + 2) / c.width, 1 - (y + (1 - uv.getY(k)) * (H - 4) + 2) / c.height);
+      return q.applyMatrix4(b.m);
+    });
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 12;
+    const mesh = new THREE.Mesh(mergeGeometries(geos)!, new THREE.MeshStandardMaterial({ map: t, roughness: 0.6, side: THREE.DoubleSide, emissiveMap: t, emissive: "#ffffff", emissiveIntensity: 0.10 }));
+    mesh.castShadow = mesh.receiveShadow = true;
+    this.scene.add(mesh);
+  }
+
+  private board(text: string, bg: string, fg: string, w: number, h: number, x: number, y: number, z: number, ry: number, rz = 0) {
+    this.boards.push({ text, bg, fg, w, h, m: new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0, ry, rz)).setPosition(x, y, z) });
+  }
+
+  private ground() {
+    const road = new THREE.PlaneGeometry(60, LEN * 2.2, 1, 1).rotateX(-Math.PI / 2).translate(0, 0, -LEN * 0.6);
+    const m = new THREE.MeshStandardMaterial({ map: this.t.asphalt, normalMap: this.t.asphalt_n, roughness: 0.88 });
+    m.normalScale.set(0.9, 0.9);
+    m.onBeforeCompile = (s) => {
+      s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vP;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvP=position;");
+      s.fragmentShader = s.fragmentShader.replace("#include <common>", `#include <common>\nvarying vec3 vP; float h1(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);} float nz(vec2 x){vec2 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(mix(h1(i),h1(i+vec2(1,0)),f.x),mix(h1(i+vec2(0,1)),h1(i+vec2(1,1)),f.x),f.y);} float wet;`)
+        .replace("#include <map_fragment>", /* glsl */ `
+          vec3 a=texture2D(map,vP.xz*.25).rgb, b=texture2D(map,vP.zx*.083+.37).rgb; vec3 c=a*(.55+b*3.1);
+          float x=vP.x,z=vP.z; float n=nz(vP.xz*.5)*.6+nz(vP.xz*1.7)*.4;
+          // Tyres polish two tracks in each lane; oil drips between them
+          float lane=abs(fract((x+6.)/4.)-.5)*4.; c*=1.+.13*smoothstep(.5,.0,abs(lane-.85)); c*=1.-.20*smoothstep(.55,.0,lane)*n;
+          // Repairs: darker rectangles with sealed edges
+          vec2 pc=vec2(floor((x+6.)/3.1),floor(z/11.)); vec2 pf=vec2(fract((x+6.)/3.1)*3.1,fract(z/11.)*11.); float on=step(.70,h1(pc)); vec2 lo=vec2(.3,1.+h1(pc+2.)*3.), hi=vec2(2.7,5.+h1(pc+5.)*5.); float ins=on*step(lo.x,pf.x)*step(pf.x,hi.x)*step(lo.y,pf.y)*step(pf.y,hi.y); c*=1.-.24*ins;
+          float ed=min(min(abs(pf.x-lo.x),abs(pf.x-hi.x)),min(abs(pf.y-lo.y),abs(pf.y-hi.y))); c*=1.-.4*on*ins*smoothstep(.06,.02,ed);
+          // Dust gathers at the edges
+          float side=smoothstep(3.6,6.,abs(x)+n*1.6); vec3 dust=vec3(.30,.245,.18)*(.7+.6*a.r*3.); c=mix(c,dust,side*.55); c=mix(c,dust,smoothstep(6.0,6.6,x+n*.5)*.35);
+          // Paint, worn through
+          float worn=smoothstep(.28,.62,n+a.r*.9); vec3 wp=vec3(.66,.64,.58);
+          float line=smoothstep(.075,.055,abs(x-5.25))+smoothstep(.075,.055,abs(x+5.35)); float dash=(smoothstep(.07,.05,abs(x-1.75))+smoothstep(.07,.05,abs(x+1.8)))*step(fract(z/6.),.36);
+          c=mix(c,wp,clamp(line+dash,0.,1.)*worn*.86);
+          // Zebra crossing by the gate
+          float zb=step(-34.,z)*step(z,-30.6)*step(abs(x),5.1)*step(fract(x/1.02),.52); c=mix(c,wp,zb*worn*.8);
+          float ao=1.-.42*smoothstep(-5.7,-6.12,x); c*=ao; diffuseColor.rgb=c;`)
+        .replace("#include <roughnessmap_fragment>", "float roughnessFactor=.90-.16*smoothstep(.5,.0,abs(abs(fract((vP.x+6.)/4.)-.5)*4.-.85));");
+    };
+    const g = new THREE.Mesh(road, m);
+    // Tangents come from UVs in metres
+    const uv = road.attributes.uv, p = road.attributes.position;
+    for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i), p.getZ(i));
+    g.receiveShadow = true;
+    this.scene.add(g);
+    // Raised footpaths behind black and yellow kerbs
+    for (const [x0, x1, kerb] of [[-10.9, -6.15, -6.05], [8.75, 12.6, 8.65]]) {
+      const top = x0 < 0 ? -0.6 : 14; this.add("paver", cube(Math.abs(x1 - x0), 0.2, LEN + top, (x0 + x1) / 2, 0.085, (top - LEN) / 2), "#e9e2d6");
+      for (let z = top; z > -LEN; z -= 1.05) this.add("plaster", new THREE.BoxGeometry(0.22, 0.27, 1.02).translate(kerb + (R(z) - 0.5) * 0.02, 0.09 + (R(z + 3) - 0.5) * 0.02, z), Math.round(z / 1.05) % 2 ? "#e0a019" : "#232220");
+    }
+    // Fallen leaves
+    const n = 2600, lf = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.07, 0.035).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide }), n), o = new THREE.Object3D();
+    for (let i = 0; i < n; i++) {
+      const e = R(i + 2) ** 2, w = R(i) > 0.42;
+      const x = w ? (R(i + 7) > 0.5 ? -5.9 + e * 3 : 8.4 - e * 3.4) : R(i + 11) * 22 - 10.5;
+      o.position.set(x, x < -6.1 || x > 8.7 ? 0.195 : 0.012, 8 - R(i + 5) * 110); o.rotation.set(R(i) * 0.5, R(i + 1) * 6, R(i + 4) * 0.5); o.scale.setScalar(0.7 + R(i + 8)); o.updateMatrix(); lf.setMatrixAt(i, o.matrix);
+      lf.setColorAt(i, new THREE.Color(pick(["#8a6a2c", "#a88a3a", "#6b5a24", "#7a4a22", "#93903f"], i)));
+    }
+    lf.receiveShadow = true;
+    this.scene.add(lf);
+  }
+
+  /** Leaf cards facing out of a shape, lit as one soft mass. */
+  private leaves(key: string, cards: { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number }[]) {
+    const n = cards.length, pos = new Float32Array(n * 12), nor = new Float32Array(n * 12), uv = new Float32Array(n * 8), col = new Float32Array(n * 12), idx = new Uint32Array(n * 6);
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), f = new THREE.Vector3(), v = new THREE.Vector3();
+    cards.forEach((c, i) => {
+      f.set(c.n.x + (R(i) - 0.5) * 1.5, c.n.y + (R(i + 0.3) - 0.5) * 1.5, c.n.z + (R(i + 0.6) - 0.5) * 1.5).normalize();
+      a.crossVectors(Math.abs(f.y) > 0.95 ? a.set(1, 0, 0).clone() : up, f).normalize(); b.crossVectors(f, a);
+      const r = R(i + 0.9) * 6.283, cs = Math.cos(r) * c.s / 2, sn = Math.sin(r) * c.s / 2;
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([x, y], k) => {
+        v.copy(c.p).addScaledVector(a, x * cs - y * sn).addScaledVector(b, x * sn + y * cs);
+        pos.set([v.x, v.y, v.z], (i * 4 + k) * 3); nor.set([c.n.x, c.n.y, c.n.z], (i * 4 + k) * 3); uv.set([(x + 1) / 2, (y + 1) / 2], (i * 4 + k) * 2); col.set([c.tone, c.tone, c.tone * 0.96], (i * 4 + k) * 3);
+      });
+      idx.set([0, 1, 2, 0, 2, 3].map((k) => i * 4 + k), i * 6);
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.BufferAttribute(nor, 3)); g.setAttribute("uv", new THREE.BufferAttribute(uv, 2)); g.setAttribute("color", new THREE.BufferAttribute(col, 3)); g.setIndex(new THREE.BufferAttribute(idx, 1));
+    void key;
+    return g;
+  }
+
+  private leafMat(key: string, glow: number) {
+    const m = new THREE.MeshStandardMaterial({ map: this.t[`leaf_${key}`], alphaTest: 0.42, side: THREE.DoubleSide, vertexColors: true, roughness: 0.62 });
+    m.onBeforeCompile = (s) => {
+      s.uniforms.uS = { value: SUN };
+      s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vWn;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvWn=normalize(mat3(modelMatrix)*\n#ifdef USE_INSTANCING\nmat3(instanceMatrix)*\n#endif\nnormal);");
+      // One normal for both sides, and light that comes through the leaf
+      s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vWn; uniform vec3 uS;")
+        .replace("#include <normal_fragment_begin>", "vec3 normal=normalize((viewMatrix*vec4(normalize(vWn),0.)).xyz); vec3 nonPerturbedNormal=normal;")
+        .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>\nfloat th=.5-.5*dot(normalize(vWn),uS); reflectedLight.directDiffuse+=diffuseColor.rgb*vec3(1.25,1.25,.35)*${glow.toFixed(2)}*(.25+th)*pow(max(dot(-normalize(vViewPosition),normalize((viewMatrix*vec4(uS,0.)).xyz))*.5+.5,0.),2.);`);
+    };
+    return m;
+  }
+
+  private trees() {
+    const kinds = [0, 1, 2].map((k) => this.rainTree(k * 91 + 7));
+    const leafM = this.leafMat("rain", 1.15);
+    const spots: [number, number, number, number, number][] = [];
+    // Along both kerbs: these make the tunnel
+    for (let i = 0; i < 17; i++) { const z = 4 - i * 13.4 + (R(i) - 0.5) * 4; if (i) spots.push([-7.0 - R(i + 1) * 0.5, z, 0.92 + R(i + 2) * 0.3, R(i + 3) * 6.28, -1]); if (R(i + 40) > 0.16) spots.push([9.6 + R(i + 4) * 0.4, z - 6 + (R(i + 5) - 0.5) * 3, 0.8 + R(i + 6) * 0.32, R(i + 7) * 6.28, 1]); }
+    // Behind the college fence
+    for (let i = 0; i < 34; i++) spots.push([-15 - R(i + 60) * 24, -36 - R(i + 61) * (LEN - 36), 0.9 + R(i + 62) * 0.55, R(i + 63) * 6.28, 0]);
+    for (let i = 0; i < 12; i++) spots.push([30 + R(i + 80) * 16, 10 - R(i + 81) * LEN, 1 + R(i + 82) * 0.4, R(i + 83) * 6.28, 0]);
+    kinds.forEach((kd, k) => {
+      const mine = spots.filter((_, i) => i % 3 === k);
+      for (const [g, m] of [[kd.wood, this.m.bark], [kd.leaf, leafM]] as [Geo, THREE.Material][]) {
+        const x = new THREE.InstancedMesh(g, m, mine.length), o = new THREE.Object3D();
+        mine.forEach(([px, z, s, a, lean], i) => { o.position.set(px, 0.12, z); o.rotation.set(0, a, 0); o.rotation.z = lean * 0.05; o.scale.set(s, s * (0.95 + R(i) * 0.15), s); o.updateMatrix(); x.setMatrixAt(i, o.matrix); });
+        x.castShadow = x.receiveShadow = true; x.frustumCulled = false;
+        this.scene.add(x);
+      }
+    });
+  }
+
+  /** A rain tree: a stout trunk that forks low, long limbs, and a wide flat crown. */
+  private rainTree(seed: number) {
+    const wood: Geo[] = [], tips: { p: THREE.Vector3; r: number }[] = [];
+    const grow = (a: THREE.Vector3, d: THREE.Vector3, len: number, r: number, depth: number, id: number) => {
+      const pts = [a.clone()], dir = d.clone(), n = 5;
+      for (let i = 1; i <= n; i++) { dir.add(new THREE.Vector3((R(id + i) - 0.5) * 0.36, (R(id + i + 0.4) - 0.42) * 0.22, (R(id + i + 0.7) - 0.5) * 0.36)).normalize(); pts.push(pts[i - 1].clone().addScaledVector(dir, len / n)); }
+      const curve = new THREE.CatmullRomCurve3(pts), g = new THREE.TubeGeometry(curve, depth === 4 ? 30 : n * 2, r, depth > 2 ? 11 : depth > 0 ? 7 : 5, false), p = g.attributes.position, uv = g.attributes.uv;
+      for (let i = 0; i < p.count; i++) { const t = uv.getX(i), c = curve.getPointAt(Math.min(1, t)), k = 1 - 0.42 * t + (depth === 4 ? 0.55 * Math.pow(1 - t, 5) : 0) + 0.06 * Math.sin(uv.getY(i) * 25 + id); p.setXYZ(i, c.x + (p.getX(i) - c.x) * k, c.y + (p.getY(i) - c.y) * k, c.z + (p.getZ(i) - c.z) * k); uv.setXY(i, uv.getY(i) * Math.max(1.2, r * 6.3), t * len); }
+      const q = g.toNonIndexed(); q.computeVertexNormals();
+      const col = new Float32Array(q.attributes.position.count * 3);
+      for (let i = 0; i < col.length / 3; i++) { const y = q.attributes.position.getY(i); const c = depth === 4 && y < 0.62 ? [4.6, 0.72, 0.42] : depth === 4 && y < 1.22 ? [7.5, 7.8, 8.6] : [1.15, 1.08, 1.0]; col.set(c, i * 3); }
+      q.setAttribute("color", new THREE.BufferAttribute(col, 3));
+      wood.push(q);
+      const end = pts[n];
+      if (depth <= 1) for (let i = 2; i <= n; i++) tips.push({ p: pts[i], r: depth ? 1.0 : 1.3 });
+      if (!depth) return;
+      const kids = depth === 4 ? 3 : 2 + (R(id + 9) > 0.45 ? 1 : 0);
+      for (let i = 0; i < kids; i++) {
+        const t = (i / kids) * 6.283 + R(id + i * 3) * 1.4, sp = depth === 4 ? 0.72 : 0.78;
+        const nd = dir.clone().multiplyScalar(1 - sp * 0.4).add(new THREE.Vector3(Math.cos(t) * sp, depth > 2 ? 0.55 : 0.16, Math.sin(t) * sp)).normalize();
+        grow(end, nd, len * (depth === 4 ? 1.0 : 0.86), r * 0.58, depth - 1, id * 1.7 + i * 13 + depth);
+      }
+    };
+    grow(new THREE.Vector3(0, -0.1, 0), new THREE.Vector3(0.05, 1, 0.03), 3.9, 0.33, 4, seed);
+    const c = new THREE.Vector3(); tips.forEach((t) => c.add(t.p)); c.multiplyScalar(1 / tips.length); c.y -= 2.6;
+    const cards: { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number }[] = [];
+    tips.forEach((t, i) => { for (let k = 0; k < 13; k++) { const id = i * 9.7 + k * 3.1 + seed; const p = t.p.clone().add(new THREE.Vector3((R(id) - 0.5) * 2 * t.r, (R(id + 0.2) - 0.35) * 0.9, (R(id + 0.5) - 0.5) * 2 * t.r)); const n = p.clone().sub(c).normalize(); cards.push({ p, n, s: 1.05 + R(id + 0.8) * 0.7, tone: 0.34 + 0.42 * R(id + 0.9) + 0.24 * Math.max(0, n.y) }); } });
+    return { wood: mergeGeometries(wood)!, leaf: this.leaves("rain", cards) };
+  }
+
+  private collegeSide() {
+    // Tin fence, half eaten by creeper
+    this.add("tin", new THREE.PlaneGeometry(LEN - 24, 2.5).rotateY(Math.PI / 2).translate(-10.95, 1.42, -24 - (LEN - 24) / 2), "#3f7a5a");
+    for (let z = -24; z > -LEN; z -= 2.4) this.add("metal", cube(0.06, 2.6, 0.06, -11.0, 1.4, z), "#2c4a3a");
+    const ivy: { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number }[] = [];
+    for (let i = 0; i < 5200; i++) { const z = -24.4 - R(i) * 120, cover = 0.35 + 0.65 * Math.abs(Math.sin(z * 0.075 + 1.2)) * (0.6 + 0.4 * Math.sin(z * 0.31)); const drop = R(i + 0.4) ** 1.5 * 2.3 * cover; ivy.push({ p: new THREE.Vector3(-10.86 + R(i + 0.2) * 0.22 + (drop < 0.3 ? 0.14 : 0), 2.86 - drop + (R(i + 0.7) < 0.3 ? 0.2 : 0), z), n: new THREE.Vector3(0.82, 0.5, (R(i) - 0.5) * 0.4).normalize(), s: 0.5 + R(i + 0.9) * 0.38, tone: 0.65 + 0.6 * R(i + 0.5) }); }
+    const im = new THREE.Mesh(this.leaves("ivy", ivy), this.leafMat("ivy", 0.8));
+    im.castShadow = im.receiveShadow = true;
+    // Clipped hedge in its bed
+    const hd: typeof ivy = [];
+    for (let i = 0; i < 9000; i++) { const z = -40 - R(i + 0.1) * 86; const f = R(i + 0.3), y = R(i + 0.5), top = f < 0.45; const n = top ? new THREE.Vector3(0.1, 1, 0) : new THREE.Vector3(f < 0.8 ? 1 : -1, 0.35, 0); const b = 0.09 * Math.sin(z * 2.1) + 0.05 * Math.sin(z * 5.3); hd.push({ p: new THREE.Vector3(top ? -7.55 + (R(i + 0.7) - 0.5) * 0.8 : n.x > 0 ? -7.12 + R(i + 0.8) * 0.05 : -7.98, top ? 0.84 + b + R(i) * 0.06 : 0.25 + y * 0.62, z), n: n.normalize(), s: 0.30 + R(i + 0.9) * 0.16, tone: (0.45 + 0.6 * (top ? 1 : y)) * (0.8 + 0.4 * R(i + 0.6)) }); }
+    const hm = new THREE.Mesh(this.leaves("hedge", hd), this.leafMat("hedge", 0.7));
+    hm.castShadow = hm.receiveShadow = true;
+    this.scene.add(im, hm);
+    this.add("dark", cube(0.7, 0.58, 85, -7.55, 0.42, -83), "#26331a"); this.goodluck();
+    this.add("dark", cube(1.5, 0.06, LEN - 40, -7.2, 0.19, -40 - (LEN - 40) / 2), "#4a3726");
+    // The college gate, set back from the crossing
+    for (const z of [-28.6, -37.4]) { this.add("plaster", cube(1.1, 4.4, 1.1, -10.9, 2.3, z), "#8d7a63"); this.add("plaster", cube(1.35, 0.22, 1.35, -10.9, 4.6, z), "#b9a88c"); this.add("plaster", new THREE.ConeGeometry(0.82, 0.75, 4).rotateY(0.785).translate(-10.9, 5.08, z), "#9c4a33"); }
+    this.add("plaster", cube(0.5, 0.95, 8, -10.9, 5.0, -33), "#cbbb9d");
+    this.board("फर्ग्युसन महाविद्यालय", "#5b1f1a", "#f3e3b8", 7.4, 0.78, -10.62, 5.0, -33, Math.PI / 2);
+  }
+
+  private shopSide() {
+    let z = 14, i = 0;
+    const names: [string, string, string][] = [["कॉलेज कॅफे", "#1d1a18", "#f6c945"], ["DENIM ADDA", "#1a2f7a", "#ffffff"], ["चहा  वडापाव", "#c9240f", "#ffe75a"], ["मोमोज कॉर्नर", "#0d6b45", "#fff6d8"], ["FOOTWEAR  चप्पल", "#e9e4da", "#b3121b"], ["पुस्तक घर", "#7a1548", "#ffe2a0"], ["JUNK JEWELLERY", "#f2a7c3", "#5a1036"], ["सँडविच पॉइंट", "#f2b705", "#1a1a1a"], ["T-SHIRTS ₹199", "#d9201a", "#ffffff"], ["आईस्क्रीम", "#1f86c9", "#ffffff"], ["BAGS & BELTS", "#2b2b2e", "#ff8a1f"], ["झेरॉक्स  XEROX", "#ffd400", "#111111"]];
+    const F = 12.7; // shop fronts
+    const V = (g: Geo) => g;
+    while (z > -LEN + 20) {
+      const kind = i === 1 ? "wadeshwar" : i === 2 ? "roopali" : i === 4 ? "vaishali" : i === 0 ? "glass" : pick(["flats", "low", "flats", "offices", "low"], i * 7.3), w = kind === "vaishali" ? 16 : kind === "wadeshwar" ? 14 : kind === "roopali" ? 11 : kind === "low" ? 6 + R(i) * 4 : 11 + R(i) * 7, zc = z - w / 2, seed = i * 53;
+      if (kind === "vaishali") this.vaishali(F, zc, w); else if (kind === "wadeshwar") this.wadeshwar(F, zc, w);
+      else {
+        const floors = kind === "low" ? 1 : kind === "glass" ? 5 : 2 + Math.floor(R(i + 3) * 3), fh = 3.15, H = 3.6 + (floors - 1) * fh + 0.4, D = 11;
+        const wall = pick(["#e9dfca", "#d8c6a4", "#e6d2c6", "#c9d3cf", "#ddd9cf", "#d9b99a", "#c7cfdb"], seed);
+        const back = F + 0.9;
+        if (H > 5) this.add("plaster", cube(D, H - 3.6, w - 0.3, back + D / 2, 3.6 + (H - 3.6) / 2, zc), wall);
+        else this.add("plaster", cube(D, 0.5, w - 0.2, back + D / 2 - 0.4, 3.55, zc), wall);
+        this.add("plaster", cube(0.2, 0.75, w - 0.3, back + 0.05, H + 0.3, zc), wall);
+        // Shops
+        const n = Math.max(1, Math.round(w / 4.3)), bw = (w - 0.3) / n;
+        for (let k = 0; k <= n; k++) this.add("plaster", cube(0.5, 3.6, 0.32, back - 0.1, 1.8, zc - w / 2 + 0.15 + k * bw), wall);
+        for (let k = 0; k < n; k++) {
+          const bz = zc - w / 2 + 0.15 + (k + 0.5) * bw, id = seed + k * 11, [t, bg, fg] = kind === "roopali" ? ([["रूपाली", "#f3c012", "#b3121b"], ["ROOPALI", "#f3c012", "#b3121b"], ["RESTAURANT", "#f3c012", "#b3121b"]] as [string, string, string][])[k % 3] : names[(i * 3 + k * 5) % names.length];
+          this.add("dark", cube(0.1, 3, bw, back + 3.4, 1.6, bz), "#3a322b"); this.add("dark", cube(3.6, 0.06, bw, back + 1.7, 3.0, bz), "#4a443d"); this.add("paver", cube(3.7, 0.08, bw, back + 1.7, 0.2, bz), "#cfc6b8");
+          this.add("metal", cube(1.7, 0.05, 0.12, back + 1.6, 2.93, bz), "#ffffff");
+          for (let s = 0; s < 5; s++) for (let q = 0; q < 7; q++) if (R(id + s * 7 + q) > 0.12) this.add("cloth", cube(0.32, 0.30 + R(q + id) * 0.2, bw / 8.6, back + 3.05, 0.55 + s * 0.5, bz + (q - 3) * (bw / 7.4)), pick(["#c43a2c", "#e6b23a", "#2f6d8c", "#e8e2d6", "#2b2b33", "#7a3f8a", "#3f8a5a", "#d9764a"], id + s * 3 + q));
+          this.add("metal", cube(0.6, 0.95, bw * 0.55, back + 0.9, 0.68, bz + 0.3), pick(["#8a5a34", "#c9c4ba", "#a8412f"], id));
+          this.board(t, bg, fg, bw - 0.35, 0.85, back - 0.42, 3.42 + R(id) * 0.1, bz, -Math.PI / 2, 0); this.add("metal", cube(0.14, 0.92, bw - 0.3, back - 0.33, 3.42, bz), "#4b4a48");
+          if (R(id + 2) > 0.35) { const aw = new THREE.PlaneGeometry(1.9, bw - 0.2, 6, 6).rotateX(-Math.PI / 2), p = aw.attributes.position; for (let v = 0; v < p.count; v++) p.setY(v, -(p.getX(v) < 0 ? 0 : 0) + (p.getX(v) + 0.95) * 0.27 + Math.sin(p.getZ(v) * 3 + id) * 0.04 - Math.sin(((p.getX(v) + 0.95) / 1.9) * Math.PI) * 0.09); this.add("cloth", V(aw.translate(back - 1.5, 2.42, bz)), pick(["#2456a8", "#b8321f", "#d9a01f", "#2f7a55", "#5a6a7a"], id + 4)); for (const e of [-1, 1]) this.add("metal", cube(0.04, 2.4, 0.04, back - 2.4, 1.35, bz + e * (bw / 2 - 0.2)), "#8d8f92"); }
+          // Rails of clothes and stools spill on to the footpath
+          if (kind !== "roopali" && R(id + 6) > 0.4) { this.add("metal", cube(0.03, 0.03, 1.7, back - 1.5, 1.72, bz), "#9a9da2"); for (const e of [-0.85, 0.85]) this.add("metal", cube(0.03, 1.55, 0.03, back - 1.5, 0.95, bz + e), "#9a9da2"); for (let q = 0; q < 17; q++) this.add("cloth", new THREE.PlaneGeometry(0.46, 0.78 + R(q + id) * 0.3).rotateY(0.14 * (R(q) - 0.5)).translate(back - 1.5, 1.27, bz - 0.8 + q * 0.1), pick(["#d23b2e", "#f0c33c", "#3a6ea5", "#f1ece0", "#20222a", "#9a4f9e", "#59a36a", "#e88a5a", "#7fb4cf"], id + q)); }
+        }
+        // Flats above: windows, sunshades, grilles, ACs, washing
+        for (let f = 1; f < floors; f++) {
+          const y = 3.6 + (f - 1) * fh, nw = Math.max(2, Math.round(w / 3.2)), ww = (w - 0.6) / nw;
+          if (kind === "glass") { this.add("glass", cube(0.12, fh - 0.12, w - 0.5, back - 0.06, y + fh / 2, zc), "#4f86b5"); for (let k = 0; k <= nw * 2; k++) this.add("metal", cube(0.09, fh, 0.05, back - 0.14, y + fh / 2, zc - w / 2 + 0.3 + (k * ww) / 2), "#9fb0bd"); this.add("metal", cube(0.12, 0.12, w - 0.4, back - 0.13, y + 0.06, zc), "#c2ccd4"); continue; }
+          this.add("plaster", cube(0.24, 0.16, w - 0.3, back - 0.08, y + 0.02, zc), "#bdb3a2");
+          for (let k = 0; k < nw; k++) {
+            const wz = zc - w / 2 + 0.3 + (k + 0.5) * ww, id = seed + f * 17 + k * 5, bal = kind === "flats" && R(id) > 0.45;
+            if (bal) {
+              this.add("dark", cube(0.1, 2.3, ww * 0.7, back - 0.01, y + 1.3, wz), "#2f2a26"); this.add("plaster", cube(1.15, 0.14, ww * 0.86, back - 0.55, y + 0.08, wz), "#cfc5b2"); this.add("plaster", cube(1.2, 0.1, ww * 0.9, back - 0.55, y + fh - 0.08, wz), wall);
+              for (let b = 0; b < 15; b++) this.add("metal", cube(0.022, 0.92, 0.022, back - 1.08, y + 0.6, wz + (b / 14 - 0.5) * ww * 0.82), "#33383a"); this.add("metal", cube(0.05, 0.05, ww * 0.86, back - 1.08, y + 1.08, wz), "#33383a");
+              if (R(id + 1) > 0.3) for (let b = 0; b < 6; b++) this.add("cloth", new THREE.PlaneGeometry(0.42 + R(b + id) * 0.2, 0.7 + R(b) * 0.5).rotateY(-Math.PI / 2 + (R(b + id) - 0.5) * 0.3).translate(back - 0.8, y + 1.75, wz + (b / 5 - 0.5) * ww * 0.66), pick(["#e9e4da", "#c8432f", "#3f6fa3", "#e5b84a", "#6aa08a", "#b56a9a"], id + b));
+            } else {
+              this.add("glass", cube(0.06, 1.35, ww * 0.52, back - 0.01, y + 1.75, wz), "#38444c"); for (const e of [-1, 0, 1]) this.add("dark", cube(0.1, 1.42, 0.06, back - 0.05, y + 1.75, wz + e * ww * 0.26), "#e8e0d0"); this.add("dark", cube(0.12, 0.07, ww * 0.56, back - 0.05, y + 1.06, wz), "#e8e0d0");
+              this.add("plaster", cube(0.62, 0.09, ww * 0.68, back - 0.3, y + 2.58, wz), "#c3b8a5"); for (let b = 0; b < 6; b++) this.add("metal", cube(0.018, 1.35, 0.018, back - 0.17, y + 1.75, wz + (b / 5 - 0.5) * ww * 0.5), "#5a5750");
+              if (R(id + 3) > 0.5) { this.add("metal", cube(0.34, 0.58, 0.82, back - 0.26, y + 0.62, wz), "#d9d6cd"); this.add("dark", new THREE.CylinderGeometry(0.21, 0.21, 0.03, 18).rotateZ(Math.PI / 2).translate(back - 0.44, y + 0.62, wz - 0.12), "#4a4a48"); }
+            }
+          }
+          for (let k = 0; k < 2; k++) this.add("metal", new THREE.CylinderGeometry(0.055, 0.055, fh, 8).translate(back - 0.12, y + fh / 2, zc - w / 2 + 0.55 + k * 0.2), "#8d8a82");
+        }
+        if (floors > 1) { this.add("dark", new THREE.CylinderGeometry(0.7, 0.7, 1.35, 16).translate(back + 3, H + 1.4, zc + 1), "#141416"); this.add("plaster", cube(1.7, 0.7, 1.7, back + 3, H + 0.4, zc + 1), wall); this.board(names[(i * 5 + 2) % names.length][0], names[(i * 5 + 2) % names.length][1], names[(i * 5 + 2) % names.length][2], Math.min(7, w * 0.5), 1.0, back - 0.28, 3.6 + (floors - 1) * fh - 0.3, zc - w * 0.18, -Math.PI / 2); }
+        else { this.add("tin", new THREE.PlaneGeometry(4.6, w).rotateX(-Math.PI / 2).rotateZ(0.13).translate(back + 1.2, 4.05, zc), pick(["#8a8f94", "#4f7fa8", "#9a5a3a"], seed)); }
+      }
+      z -= w + 0.4 + R(i + 9) * 0.8; i++;
+    }
+  }
+
+  /** Cafe Goodluck: an old stone house that rounds the corner, red below and weathered cream above. */
+  private goodluck() {
+    const cx = -18, cz = -8, r = 5.6, W: { x: number; z: number; a: number }[] = [], step = 0.35;
+    for (let x = -30; x < cx; x += step) W.push({ x, z: cz + r, a: 0 });
+    for (let k = 0; k <= 25; k++) { const t = Math.PI / 2 - (k / 25) * (Math.PI / 2); W.push({ x: cx + Math.cos(t) * r, z: cz + Math.sin(t) * r, a: Math.PI / 2 - t }); }
+    for (let z = cz - step; z > -23; z -= step) W.push({ x: cx + r, z, a: Math.PI / 2 });
+    // Anything set on the wall: along, up, out from it
+    const on = (k: string, q: { x: number; z: number; a: number }, w: number, h: number, d: number, y: number, out: number, c: string) => this.add(k, new THREE.BoxGeometry(w, h, d).rotateY(q.a).translate(q.x + Math.sin(q.a) * out, y, q.z + Math.cos(q.a) * out), c);
+    const cream = "#cfc4a6", grey = "#a39c88", red = "#b0161a", n = W.length;
+    this.add("plaster", new THREE.CylinderGeometry(r - 0.5, r - 0.5, 7.4, 40).translate(cx, 6.5, cz), cream);
+    this.add("plaster", cube(11.6, 7.4, 14.6, cx - 0.7, 6.5, cz - 7.3), cream); this.add("plaster", cube(12, 7.4, 10, cx - 6, 6.5, cz), cream);
+    this.add("dark", new THREE.CylinderGeometry(r - 2.2, r - 2.2, 3, 30).translate(cx, 1.6, cz), "#5a3a2a"); this.add("dark", cube(8, 3, 14, cx - 0.7, 1.6, cz - 8), "#5a3a2a");
+    this.add("paver", cube(12.5, 0.2, 23, -17, 0.085, -11.6), "#ddd5c6"); this.add("paver", cube(14, 0.2, 2, -24, 0.085, -1.4), "#ddd5c6");
+    W.forEach((q, k) => {
+      on("metal", q, 0.4, 0.95, 0.12, 3.35, 0.5, red); on("cloth", q, 0.4, 0.05, 1.0, 2.86, 0.55, "#8e1216"); on("metal", q, 0.4, 0.5, 0.06, 4.12, 0.22, "#1e8f86");
+      for (const [y, h, d, c] of [[4.45, 0.2, 0.5, grey], [6.95, 0.14, 0.35, grey], [7.2, 0.12, 0.2, cream], [9.3, 0.3, 0.75, grey], [9.6, 0.16, 0.5, cream], [10.55, 0.16, 0.34, grey]] as [number, number, number, string][]) on("plaster", q, 0.4, h, d, y, -0.4, c);
+      on("plaster", q, 0.13, 0.78, 0.13, 10.08, -0.4, cream);
+      if (k % 6 === 2) { on("metal", q, 0.42, 2.8, 0.42, 1.55, 0, red); on("metal", q, 0.5, 0.3, 0.5, 0.35, 0, "#6e0d10"); on("plaster", q, 0.36, 4.7, 0.3, 6.9, -0.42, grey); on("plaster", q, 0.5, 1.15, 0.45, 10.15, -0.4, grey); }
+      if (k % 6 === 5) {
+        // Tall shuttered windows, a wrought balcony on every other bay
+        on("dark", q, 1.15, 1.75, 0.12, 8.2, -0.5, "#3a2a1e"); for (const e of [-0.42, 0.42]) this.add("dark", new THREE.BoxGeometry(0.42, 1.7, 0.05).rotateY(q.a + e * 0.5).translate(q.x - Math.sin(q.a) * 0.38 + Math.cos(q.a) * e * 1.55, 8.2, q.z - Math.cos(q.a) * 0.38 - Math.sin(q.a) * e * 1.55), "#6b4a2c");
+        on("dark", q, 1.2, 1.9, 0.12, 5.7, -0.5, "#33241a"); on("plaster", q, 1.7, 0.14, 0.6, 9.12, -0.3, cream);
+        if (k % 12 === 5) { on("plaster", q, 2.1, 0.13, 1.0, 7.1, -0.05, grey); for (let b = -6; b <= 6; b++) this.add("metal", new THREE.CylinderGeometry(0.014, 0.014, 0.8, 5).translate(q.x + Math.sin(q.a) * 0.4 + Math.cos(q.a) * b * 0.16, 7.55, q.z + Math.cos(q.a) * 0.4 - Math.sin(q.a) * b * 0.16), "#2b2a28"); on("metal", q, 2.1, 0.05, 0.05, 7.96, 0.4, "#2b2a28"); }
+        // Tables just inside
+        for (const [e, h] of [[-0.8, 0.74], [-1.7, 0.74]] as [number, number][]) { on("plaster", q, 0.8, 0.05, 0.7, 0.2 + h, e, "#efe9da"); on("dark", q, 0.08, h, 0.08, 0.2 + h / 2, e, "#3a2010"); }
+        on("lamp", q, 1.1, 0.06, 0.08, 2.75, -1.6, "#fff1cf");
+      }
+      if (k % 7 === 3) this.add("metal", new THREE.CylinderGeometry(0.09, 0.11, 0.85, 12).translate(q.x + Math.sin(q.a) * 3.6, 0.6, q.z + Math.cos(q.a) * 1.2), "#17181a");
+    });
+    // The name wraps the corner in short straight lengths, one in each script
+    const sign = (t: string, k: number, w: number) => { const q = W[k]; this.board(t, red, "#fff4e2", w, 0.86, q.x + Math.sin(q.a) * 0.66, 3.36, q.z + Math.cos(q.a) * 0.66, q.a); };
+    sign("कॅफे गुडलक", 47, 2.9); sign("Cafe Goodluck", n - 19, 5.4); sign("Since 1935", 36, 2.2); sign("कॅफे गुडलक", 14, 5);
+  }
+
+  /** Vaishali: the white gable over the door, red tiles either side, cream awning, and a queue. */
+  private vaishali(F: number, z: number, w: number) {
+    const x = F + 0.2, white = "#f4f2ea", a = w / 2;
+    this.add("plaster", cube(9, 3.4, w, x + 7, 1.9, z), "#e4dcc8"); this.add("dark", cube(0.2, 2.7, w - 0.6, x + 2.45, 1.55, z), "#5b4028");
+    const roof = new THREE.PlaneGeometry(2.7, w, 1, 1).rotateX(-Math.PI / 2).rotateZ(0.52).translate(x + 1.1, 3.75, z); this.add("tile", roof); this.m.tile.side = THREE.DoubleSide;
+    this.add("plaster", cube(0.25, 0.14, w, x - 0.05, 3.06, z), white);
+    // Terrace wall pierced with small square holes
+    for (const [y, h] of [[4.58, 0.36], [5.12, 0.2]]) this.add("plaster", cube(0.22, h, w, x + 2.35, y, z), white); for (let q = 0; q <= w / 0.55; q++) this.add("plaster", cube(0.22, 0.32, 0.27, x + 2.35, 4.88, z - a + 0.13 + q * 0.54), white);
+    // Gable
+    const g = new THREE.Shape(([[-3.3, 0], [3.3, 0], [3.3, 0.55], [1.75, 2.3], [-1.75, 2.3], [-3.3, 0.55]] as [number, number][]).map(([p, q]) => new THREE.Vector2(p, q))), dz = z + 3.2;
+    this.add("plaster", new THREE.ExtrudeGeometry(g, { depth: 1.6, bevelEnabled: false }).rotateY(-Math.PI / 2).translate(x - 0.1, 2.95, dz), "#e9ecec");
+    for (const [p, q, l, t] of [[0, 2.36, 3.7, 0], [2.55, 1.48, 2.45, -0.846], [-2.55, 1.48, 2.45, 0.846]]) this.add("plaster", new THREE.BoxGeometry(0.16, 0.16, l).rotateX(-t).translate(x - 1.72, 2.95 + q, dz + p), white);
+    this.board("Vaishali", "#e4e8e8", "#0b7a45", 3.6, 0.92, x - 1.73, 4.15, dz, -Math.PI / 2); this.board("वैशाली", "#e4e8e8", "#0b7a45", 1.7, 0.5, x - 1.73, 3.4, dz, -Math.PI / 2);
+    const aw = (zz: number, len: number) => { this.add("cloth", new THREE.PlaneGeometry(1.7, len).rotateX(-Math.PI / 2).rotateZ(0.42).translate(x - 1.3, 2.6, zz), "#e9ddb8"); for (let q = 0; q < len / 0.4; q++) this.add("cloth", new THREE.CircleGeometry(0.2, 12, Math.PI, Math.PI).rotateY(-Math.PI / 2).translate(x - 2.08, 2.26, zz - len / 2 + 0.2 + q * 0.4), q % 2 ? "#e9ddb8" : "#d8c795"); };
+    aw(dz, 6.4); aw(z - 4.4, 7);
+    for (const e of [dz - 1.3, dz + 1.3, z - 1.2, z - 7.6]) { this.add("plaster", cube(0.38, 1.25, 0.38, x - 1.6, 0.8, e), white); this.add("plaster", cube(0.5, 0.1, 0.5, x - 1.6, 1.46, e), white); this.add("plaster", new THREE.SphereGeometry(0.2, 16, 12).translate(x - 1.6, 1.68, e), white); }
+    this.add("plaster", cube(0.3, 0.6, 6.2, x - 1.6, 0.5, z - 4.4), "#8b8a80");
+    const lv: { p: THREE.Vector3; n: THREE.Vector3; s: number; tone: number }[] = []; for (let q = 0; q < 1300; q++) { const n = new THREE.Vector3((R(q) - 0.5) * 1.6, R(q + 0.3), (R(q + 0.6) - 0.5) * 0.6).normalize(); lv.push({ p: new THREE.Vector3(x - 1.6 + n.x * 0.3, 0.95 + n.y * 0.42, z - 4.4 + (R(q + 0.8) - 0.5) * 6), n, s: 0.28, tone: 0.55 + R(q + 5) * 0.5 }); }
+    const pm = new THREE.Mesh(this.leaves("hedge", lv), this.leafMat("hedge", 0.7)); pm.castShadow = pm.receiveShadow = true; this.scene.add(pm);
+    for (let q = 0; q < 5; q++) { const tz = z - 7 + q * 1.5; this.add("plaster", cube(0.75, 0.05, 0.75, x + 0.5, 0.93, tz), "#f0ead8"); this.add("dark", cube(0.08, 0.72, 0.08, x + 0.5, 0.55, tz), "#46301c"); }
+    for (let q = 0; q < 4; q++) this.add("lamp", cube(0.1, 0.06, 1.3, x + 1.4, 2.7, z - 6 + q * 3.8), "#fff0cc");
+    this.board("मेनू  MENU", "#f7d21a", "#4a2408", 1.1, 0.42, x - 1.82, 1.9, dz + 1.3, -Math.PI / 2);
+  }
+
+  /** Wadeshwar: a raised open deck under orange umbrellas, right on the pavement. */
+  private wadeshwar(F: number, z: number, w: number) {
+    const x = F + 0.1;
+    this.add("plaster", cube(8, 7.6, w, x + 9.4, 3.9, z), "#d8c9ae"); this.add("dark", cube(0.2, 2.9, w - 1, x + 5.3, 1.9, z), "#40281a"); this.add("plaster", cube(1.6, 0.22, w, x + 4.9, 3.6, z), "#c9b893");
+    for (let q = 0; q < 4; q++) { this.add("glass", cube(0.1, 1.5, 1.9, x + 5.36, 5.6, z - w / 2 + 2 + q * 3.3), "#3f4c55"); this.add("plaster", cube(0.7, 0.1, 2.3, x + 5.1, 6.5, z - w / 2 + 2 + q * 3.3), "#c9b893"); }
+    this.add("dark", cube(5.4, 0.42, w - 0.4, x + 2.6, 0.38, z), "#5a3b22"); for (let q = 0; q < 22; q++) this.add("dark", cube(0.22, 0.03, w - 0.4, x + 0.05 + q * 0.245, 0.605, z), q % 3 ? "#7d5331" : "#6b4527");
+    for (let q = 0; q < 26; q++) if (q !== 12 && q !== 13) this.add("dark", cube(0.07, 0.85, 0.32, x, 1.02, z - w / 2 + 0.5 + q * 0.52), "#8a5a33");
+    this.add("dark", cube(0.14, 0.1, w * 0.45, x, 1.48, z - w * 0.26), "#4c2f1a"); this.add("dark", cube(0.14, 0.1, w * 0.45, x, 1.48, z + w * 0.26), "#4c2f1a");
+    for (let q = 0; q < 8; q++) {
+      const tx = x + 1.2 + (q % 2) * 2.3, tz = z - w / 2 + 1.9 + Math.floor(q / 2) * 3.4; this.add("plaster", new THREE.CylinderGeometry(0.45, 0.45, 0.05, 20).translate(tx, 1.32, tz), "#e6d3ae"); this.add("metal", new THREE.CylinderGeometry(0.035, 0.035, 2.5, 8).translate(tx, 1.85, tz), "#d9d9d6");
+      this.add("cloth", new THREE.ConeGeometry(1.45, 0.6, 8, 1, true).translate(tx, 3.15, tz), "#e8791c"); this.add("cloth", new THREE.CylinderGeometry(1.45, 1.45, 0.2, 8, 1, true).translate(tx, 2.75, tz), "#c95f10");
+    }
+    this.add("dark", cube(0.12, 0.95, 5.6, x + 0.1, 3.75, z), "#3a2415"); for (const e of [-2.7, 2.7]) this.add("dark", cube(0.12, 3.6, 0.12, x + 0.1, 2.2, z + e), "#3a2415");
+    this.board("वाडेश्वर  Wadeshwar", "#3a2415", "#f7b13c", 5.4, 0.8, x + 0.03, 3.75, z, -Math.PI / 2);
+  }
+
+  private furniture() {
+    const wires: number[] = [];
+    let last: THREE.Vector3[] = [];
+    for (let i = 0; i < 10; i++) {
+      const z = 8 - i * 24;
+      for (const s of [-1, 1]) {
+        const x = s < 0 ? -6.45 : 8.98;
+        this.add("metal", new THREE.CylinderGeometry(0.075, 0.1, 3, 12).translate(x, 1.6, z), "#1c62b8"); this.add("metal", new THREE.CylinderGeometry(0.06, 0.075, 4.6, 12).translate(x, 5.4, z), "#eef1f3"); this.add("metal", new THREE.CylinderGeometry(0.035, 0.05, 2.2, 8).rotateZ(s * 1.35).translate(x - s * 1.02, 7.9, z), "#1c62b8"); this.add("metal", cube(0.62, 0.09, 0.24, x - s * 2.2, 8.12, z), "#dfe3e6");
+        if (i % 2 === 0) this.board(pick(["तरुणाई फेस्ट", "कॉलेज उत्सव", "PUNE  पुणे"], i + s), pick(["#4a1f8a", "#c93a12", "#0f5f9a"], i * 2 + s), "#ffffff", 1.7, 0.62, x - s * 0.44, 4.3, z, 0, Math.PI / 2);
+      }
+      const pts = [new THREE.Vector3(9.4, 7.6, z), new THREE.Vector3(9.4, 7.2, z), new THREE.Vector3(-6.6, 8.6, z + 5), new THREE.Vector3(12.9, 6.2, z)];
+      if (last.length) pts.forEach((p, k) => { for (let q = 0; q < 12; q++) { const f = (t: number) => { const v = last[k].clone().lerp(p, t); v.y -= Math.sin(t * Math.PI) * (0.6 + k * 0.25); return v.toArray(); }; wires.push(...f(q / 12), ...f((q + 1) / 12)); } });
+      if (i % 2) { const a = pts[0], b = new THREE.Vector3(-6.6, 8.4, z + 9); for (let q = 0; q < 14; q++) { const f = (t: number) => { const v = a.clone().lerp(b, t); v.y -= Math.sin(t * Math.PI) * 0.8; return v.toArray(); }; wires.push(...f(q / 14), ...f((q + 1) / 14)); } }
+      last = pts;
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(wires, 3));
+    this.scene.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: "#1c1b1a" })));
+    // Bus stop on the college side, no-parking board nobody reads, dustbins
+    this.add("metal", cube(1.9, 0.12, 6, -9.5, 2.75, -52), "#2f3b45"); for (const q of [-54.8, -49.2]) this.add("metal", cube(0.09, 2.6, 0.09, -8.7, 1.45, q), "#2f3b45"); this.add("metal", cube(0.05, 1.7, 5.4, -10.3, 1.6, -52), "#53616c"); this.add("metal", cube(0.45, 0.06, 4.6, -9.9, 0.68, -52), "#b9bec2");
+    this.board("P  NO PARKING  वाहन लावू नये", "#124f9e", "#ffffff", 2.1, 0.62, 9.3, 2.5, -13, 0); this.add("metal", cube(0.06, 2.5, 0.06, 9.3, 1.3, -13.05), "#a9adb0");
+    for (const [x, z, c] of [[-8.3, -20, "#1f6b45"], [9.5, -27, "#1f6b45"], [9.4, 2.5, "#b01f1a"]] as [number, number, string][]) this.add("metal", cube(0.5, 0.95, 0.5, x, 0.68, z), c);
+    // A tea cart with an umbrella
+    const cz = -27.2, cx = 8.0; this.add("metal", cube(1.0, 0.85, 1.9, cx, 0.85, cz), "#2c6fa8"); this.add("metal", cube(1.15, 0.05, 2.1, cx, 1.3, cz), "#cfd2d3"); for (const e of [-0.7, 0.7]) this.add("dark", new THREE.TorusGeometry(0.3, 0.05, 8, 20).rotateY(Math.PI / 2).translate(cx - 0.55, 0.32, cz + e), "#1a1a1a"); this.add("metal", new THREE.CylinderGeometry(0.2, 0.24, 0.36, 16).translate(cx, 1.5, cz + 0.5), "#c7c9cb"); for (let k = 0; k < 9; k++) this.add("dark", new THREE.CylinderGeometry(0.035, 0.028, 0.09, 8).translate(cx - 0.3 + (k % 3) * 0.1, 1.37, cz - 0.5 + Math.floor(k / 3) * 0.1), "#c98a4a");
+    this.add("cloth", new THREE.ConeGeometry(1.55, 0.55, 10, 1, true).translate(cx, 2.75, cz), "#d9382a"); this.add("metal", new THREE.CylinderGeometry(0.025, 0.025, 2, 8).translate(cx, 1.9, cz), "#dddddd"); this.board("अमृततुल्य चहा", "#c9240f", "#ffe75a", 1.8, 0.5, cx - 0.53, 0.9, cz, -Math.PI / 2);
+  }
+
+  private put(g: Geo, at: [number, number, number, number?][], shadow = true) {
+    const m = new THREE.InstancedMesh(g, this.paintMat, at.length), o = new THREE.Object3D();
+    at.forEach(([x, z, a, lean], i) => { o.position.set(x, x > 8.6 || x < -6.1 ? 0.19 : 0, z); o.rotation.set(0, a, 0, "YXZ"); o.rotation.z = lean ?? 0; o.updateMatrix(); m.setMatrixAt(i, o.matrix); });
+    m.castShadow = shadow; m.receiveShadow = true; m.frustumCulled = false;
+    this.scene.add(m);
+    return m;
+  }
+
+  private traffic() {
+    const cols = ["#b7bcc2", "#8a1b22", "#e9e7e1", "#1d2a44", "#2c2c2f", "#3c7d74", "#d9a21a"];
+    const rows: [number, number, number, number?][][] = cols.map(() => []);
+    let k = 0;
+    // Nose-in against the kerb, leaning on their stands
+    for (let z = 9; z > -120; z -= 0.72 + R(z) * 0.14) { if ((z < -24.8 && z > -29.5) || (z < -29 && z > -36) || (z < -60 && z > -84)) continue; rows[Math.floor(R(k * 3.3) * cols.length)].push([7.35 + R(k) * 0.3, z, Math.PI / 2 - 0.42 + (R(k + 2) - 0.5) * 0.16, 0.12]); k++; }
+    for (let z = -40; z > -58; z -= 0.8) rows[Math.floor(R(z) * cols.length)].push([-5.2 - 0.1 * R(z), z - 3, -Math.PI / 2 + 0.5, 0.12]);
+    cols.forEach((c, i) => { if (rows[i].length) this.put(scooter(c), rows[i]); });
+    this.put(hatch("#e8e8e6"), [[7.45, -62.5, Math.PI], [7.4, -76.5, Math.PI + 0.03], [-2.6, -27, Math.PI + 0.02]]);
+    this.put(hatch("#2b4a78"), [[7.5, -67.2, Math.PI], [1.2, -58, Math.PI]]); this.put(hatch("#8f9499"), [[7.45, -71.9, Math.PI - 0.02], [-1.6, -74, Math.PI]]); this.put(hatch("#8d1f1c"), [[7.5, -81, Math.PI], [2.8, -96, Math.PI]]);
+    this.put(rickshaw(), [[3.5, -13.5, Math.PI - 0.16], [-4.2, -39, Math.PI + 0.1], [0.3, -44, Math.PI], [3.9, -70, Math.PI], [-5.0, -58, Math.PI]]);
+    this.put(cityBus(), [[-3.2, -92, Math.PI]]);
+    // Riders weaving through, two or three up
+    const rs: [string, string, string | null, number, number, number][] = [["#8a1b22", "#d8dde6", "#d64f86", -1.2, -9.5, 0.03], ["#e9e7e1", "#24407a", null, 1.6, -21, -0.05], ["#1d2a44", "#c9402e", "#efe6d2", -3.6, -18, 0.05], ["#3c7d74", "#e2b33c", "#4a8fb0", 2.5, -33, 0], ["#2c2c2f", "#efece4", null, -0.5, -36, 0.04], ["#d9a21a", "#3f7a5a", "#c43a2c", -3.0, -49, 0], ["#b7bcc2", "#7a3f8a", null, 1.9, -52, -0.04], ["#8a1b22", "#e8e2d2", "#2b2b33", -1.4, -63, 0]];
+    rs.forEach(([c, s, p, x, z, a]) => this.put(join([scooter(c), ...human({ top: s, legs: "#27344f", pose: "ride", z: 0.02, v: Math.round(z * -3) }), ...(p ? human({ top: p, legs: "#3a4468", pose: "pillion", z: -0.42, v: Math.round(z * -5), her: R(z) > 0.4 }) : [])]), [[x, z, Math.PI + a]]));
+  }
+
+  private people() {
+    const tops = ["#d9dfe6", "#b83a2c", "#2f4f86", "#e8c255", "#3f8a70", "#efe9dc", "#8c4a8a", "#26262b", "#d9764a", "#7fb0cc", "#c98aa6", "#5b6a3a", "#e4e1d8", "#374a6b"], legs = ["#33466e", "#1f2024", "#7a6a52", "#5a6f96", "#23293a", "#8fa2bd"];
+    const kinds: Record<string, { v: number; pose: Pose; at: [number, number, number, number?][] }> = {};
+    let c = 0;
+    const N: Partial<Record<Pose, number>> = { walk: 16, stand: 12, chat: 14, phone: 6, sit: 12, chai: 6 };
+    const add = (pose: Pose, x: number, z: number, a: number) => { const v = Math.floor(R(c++ * 1.37 + 3) * N[pose]!); (kinds[pose + v] ??= { v, pose, at: [] }).at.push([x, z, a]); };
+    /** Friends in a loose ring, all turned to the middle. */
+    const ring = (x: number, z: number, n: number, r = 0.62, pose: Pose = "chat") => { const t0 = R(x + z) * 6; for (let i = 0; i < n; i++) { const t = t0 + (i / n) * 6.283 + (R(z + i) - 0.5) * 0.3; add(i === 1 && n > 3 ? "phone" : i % 3 === 2 ? "stand" : pose, x + Math.cos(t) * r, z + Math.sin(t) * r, Math.atan2(-Math.cos(t), -Math.sin(t))); } };
+    const pair = (x: number, z: number, a: number, pose: Pose = "walk") => { const s = 0.29; add(pose, x + Math.cos(a) * s, z - Math.sin(a) * s, a + 0.18); add(pose, x - Math.cos(a) * s, z + Math.sin(a) * s, a - 0.18); };
+    // Outside Goodluck
+    ring(-9.4, -5.2, 4); ring(-10.2, -10.4, 5, 0.75); ring(-8.6, -15.2, 3); pair(-9.4, -1.9, 2.6); pair(-8.2, -18.5, 0.1); pair(-10.6, -13.6, 1.4, "chat"); add("phone", -7.7, -8, 1.5); pair(-14.8, -0.9, 1.3);
+    // Wadeshwar's deck edge, Roopali's door, the tea cart
+    ring(10.6, 3.6, 4); ring(11.3, -8.4, 4); ring(10.5, -14.6, 3); ring(11.2, -21.3, 5, 0.75); ring(6.7, -27.2, 5, 0.7, "chai"); ring(9.9, -28.6, 4, 0.62, "chai"); ring(10.8, -34.5, 4);
+    // The wait for a table at Vaishali
+    for (let i = 0; i < 22; i++) add(pick(["stand", "chat", "phone", "chat"], i * 1.7), 9.6 + R(i + 4) * 1.5, -39.5 - i * 0.5 - R(i) * 0.2, R(i + 8) > 0.5 ? 1.57 + (R(i) - 0.5) : R(i + 2) * 6.28);
+    // On parked scooters, side on, with friends standing opposite
+    for (const z of [2.2, -5.1, -11.6, -17.8, -36.8, -42, -47.5]) { for (let i = 0; i < 2 + (R(z) > 0.5 ? 1 : 0); i++) add("sit", 7.2 + R(z + i) * 0.1, z + i * 0.72, -Math.PI / 2 + (i ? -0.25 : 0.25)); if (R(z + 1) > 0.35) pair(6.15, z + 0.4, Math.PI / 2, "chat"); }
+    // Couples and strollers, both ways
+    for (let i = 0; i < 34; i++) { const e = R(i + 0.5) > 0.3, z = 8 - R(i * 2.3) * 105, x = e ? 9.4 + R(i + 6) * 2.3 : -8.6 - R(i + 6) * 1.7; if (!e && z > -1) continue; const a = (R(i + 9) > 0.5 ? 0 : Math.PI) + (R(i + 3) - 0.5) * 0.3; if (i % 4) pair(x, z, a); else add("walk", x, z, a); }
+    for (let i = 0; i < 7; i++) ring(e2(i), -52 - i * 8, 3 + (i % 3));
+    // Crossing over, as everyone does
+    pair(-3.7, -31.7, 1.57); pair(1.5, -32.4, -1.5); add("walk", 4.3, -31.9, 1.6); pair(4.6, -17.5, 1.7); add("walk", -4.6, -24, -1.4);
+    for (const { v, pose, at } of Object.values(kinds)) this.put(join(human({ top: tops[(v * 5 + pose.length) % tops.length], legs: legs[(v * 3 + pose.length) % legs.length], pose, v, her: v % 2 === 1 })), at);
+    function e2(i: number) { return i % 2 ? 10.8 : -9.3; }
+  }
+
+  private me() {
+    const { body, front, wheel: w } = bike("#7d1018", "#20242b", "#5b86b8");
+    const m = (g: Geo) => { const x = new THREE.Mesh(g, this.paintMat); x.castShadow = x.receiveShadow = true; return x; };
+    const f = new THREE.Group(); f.position.set(0, 0.33, 0.68); f.add(m(front), m(w));
+    const b = m(w); b.position.set(0, 0.34, -0.62);
+    // College bag
+    const bag = m(join([paint(new THREE.CapsuleGeometry(0.15, 0.22, 6, 14).scale(1.05, 1, 0.62).translate(0, 1.28, -0.42), "#23272e"), paint(box(0.22, 0.2, 0.05, 0, 1.2, -0.52), "#c94a1f")]));
+    this.rider.add(m(body), f, b, bag);
+    this.rider.position.set(0.6, 0, 1.5);
+    this.rider.rotation.set(0, Math.PI - 0.05, 0.05);
+    this.scene.add(this.rider);
+  }
+
+  render(w: number, h: number, eye: [number, number, number], look: [number, number, number], fov = 52) {
+    this.camera.aspect = w / h; this.camera.fov = fov; this.camera.updateProjectionMatrix();
+    this.camera.position.set(...eye); this.camera.lookAt(...look);
+    this.r.render(this.scene, this.camera);
+  }
+}
+
+// Vehicles and people face +z.
+function scooter(c: string) {
+  return join([
+    paint(hull([[-0.80, 0.42], [-0.78, 0.66], [-0.55, 0.80], [-0.12, 0.78], [-0.02, 0.52], [-0.06, 0.34], [-0.55, 0.32]], 0.36, 0.11, true), c, 0, 0.35), paint(hull([[-0.08, 0.30], [0.42, 0.30], [0.46, 0.36], [-0.08, 0.36]], 0.32, 0.03), "#2a2b2d"),
+    paint(hull([[0.36, 0.34], [0.52, 0.40], [0.40, 0.98], [0.28, 1.02], [0.33, 0.7]], 0.38, 0.07, true), c, 0, 0.35), paint(hull([[0.44, 0.44], [0.78, 0.46], [0.74, 0.56], [0.48, 0.62]], 0.14, 0.05, true), c, 0, 0.35),
+    paint(new THREE.CapsuleGeometry(0.12, 0.44, 6, 14).rotateX(Math.PI / 2).scale(1.05, 0.5, 1).translate(0, 0.83, -0.33), "#17171a"), paint(limb([0, 0.98, 0.33], [0, 1.06, 0.30], 0.05), "#222"), paint(ball(0.11, 0, 1.05, 0.34, 1.25, 0.8, 0.8), c, 0, 0.35), paint(ball(0.075, 0, 1.05, 0.42, 1.1, 0.8, 0.4), "#e9eef0", 0.15, 1),
+    paint(limb([-0.33, 1.07, 0.22], [0.33, 1.07, 0.22], 0.016), "#26272a"), ...[-1, 1].flatMap((k) => [paint(limb([k * 0.22, 1.07, 0.24], [k * 0.27, 1.24, 0.27], 0.006), "#222"), paint(ball(0.05, k * 0.28, 1.27, 0.27, 1.1, 0.8, 0.3), "#2a2d30", 0, 0.8)]),
+    paint(box(0.18, 0.06, 0.04, 0, 0.66, -0.82), "#c91a10", 0.35), paint(box(0.18, 0.12, 0.015, 0, 0.50, -0.86), "#ece9df"), paint(limb([0.12, 0.3, -0.25], [0.15, 0.36, -0.82], 0.04, 0.05), "#54565a", 0, 0.7),
+    ...wheel(0.235, 0.1, 0, 0.64), ...wheel(0.235, 0.1, 0, -0.56),
+  ]);
+}
+
+function hatch(c: string) {
+  const g: Geo[] = [
+    paint(hull([[-1.80, 0.34], [-1.84, 0.62], [-1.76, 0.93], [-0.9, 0.98], [0.72, 0.96], [1.62, 0.80], [1.84, 0.62], [1.82, 0.34]], 1.64, 0.16, true), c, 0, 0.42), paint(hull([[-1.66, 0.95], [-1.42, 1.40], [-1.0, 1.47], [0.02, 1.47], [0.32, 1.38], [0.92, 0.95]], 1.44, 0.16, true), "#141a1f", 0, 1),
+    paint(hull([[-1.45, 1.405], [-1.0, 1.475], [0.04, 1.475], [0.24, 1.41], [0.0, 1.50], [-1.0, 1.515]], 1.30, 0.05), c, 0, 0.42), paint(box(1.6, 0.16, 0.12, 0, 0.42, 1.87), "#26282b"), paint(box(1.6, 0.18, 0.12, 0, 0.42, -1.87), "#26282b"), paint(box(0.52, 0.12, 0.02, 0, 0.62, -1.93), "#efece2"), paint(box(0.9, 0.12, 0.04, 0, 0.62, 1.87), "#17181a", 0, 0.5),
+  ];
+  for (const k of [-1, 1]) { g.push(paint(box(0.24, 0.26, 0.07, k * 0.68, 0.82, -1.85), "#b0140e", 0.3), paint(box(0.32, 0.14, 0.08, k * 0.62, 0.72, 1.82), "#eef3f5", 0.2, 1), paint(ball(0.1, k * 0.92, 1.0, 0.62, 0.7, 0.7, 1), c, 0, 0.4)); for (const z of [-0.62, 0.18]) g.push(paint(box(0.03, 0.44, 0.07, k * 0.745, 1.2, z), c, 0, 0.4)); for (const z of [-1.12, 1.14]) g.push(paint(new THREE.CylinderGeometry(0.36, 0.36, 0.06, 24).rotateZ(Math.PI / 2).translate(k * 0.795, 0.33, z), "#0c0c0d"), ...wheel(0.3, 0.2, k * 0.74, z)); }
+  return join(g);
+}
+
+function rickshaw() {
+  const K = "#151515", Y = "#e9a514", g: Geo[] = [
+    paint(hull([[-1.32, 0.34], [-1.36, 0.92], [-0.42, 0.92], [-0.40, 0.36], [0.34, 0.36], [0.36, 0.60], [0.86, 0.62], [1.05, 0.40], [0.9, 0.3]], 1.24, 0.06), K, 0, 0.3), paint(box(1.29, 0.11, 0.96, 0, 0.96, -0.89), Y, 0, 0.2), paint(hull([[0.72, 0.42], [1.24, 0.46], [1.16, 0.98], [0.86, 1.04], [0.78, 0.9]], 1.02, 0.14, true), Y, 0, 0.35),
+    paint(hull([[-1.36, 1.00], [-1.32, 1.52], [-1.05, 1.74], [0.45, 1.76], [0.80, 1.66], [0.78, 1.58], [0.44, 1.66], [-0.38, 1.64], [-0.44, 1.02]], 1.26, 0.08, true), "#1b1c1d"), paint(hull([[0.90, 1.02], [1.0, 1.02], [0.80, 1.60], [0.72, 1.60]], 1.08, 0.02), "#33424a", 0, 1), paint(box(0.9, 0.32, 0.03, 0, 1.34, -1.36), "#2a3338", 0, 0.9),
+    paint(box(1.05, 0.13, 0.4, 0, 0.72, -0.82), "#4a1512"), paint(box(1.05, 0.5, 0.1, 0, 1.0, -1.06), "#4a1512"), paint(box(0.42, 0.1, 0.34, 0, 0.80, 0.18), "#4a1512"), ...human({ top: "#a58b5e", legs: "#8f774e", pose: "ride", z: 0.24, v: 4, bare: true }).map((q) => q.scale(1, 0.86, 1)),
+    paint(ball(0.1, 0, 0.76, 1.22, 1, 1, 0.6), "#f2f4ee", 0.3, 1), paint(box(0.6, 0.13, 0.02, 0, 0.62, -1.43), Y), ...[-1, 1].flatMap((k) => [paint(box(0.05, 0.66, 0.05, k * 0.58, 1.32, 0.60), Y), paint(box(0.12, 0.1, 0.04, k * 0.5, 0.78, -1.42), "#c4170d", 0.4), paint(ball(0.07, k * 0.68, 1.22, 0.86, 0.5, 1, 0.4), "#1b1c1d")]), paint(hull([[0.86, 0.30], [1.36, 0.42], [1.34, 0.52], [0.94, 0.52]], 0.24, 0.05), Y, 0, 0.3), ...wheel(0.25, 0.11, 0, 1.12), ...wheel(0.25, 0.12, -0.58, -0.82), ...wheel(0.25, 0.12, 0.58, -0.82),
+  ];
+  return join(g);
+}
+
+function cityBus() {
+  const c = "#3f9a3a", g: Geo[] = [paint(hull([[-5.6, 0.4], [5.6, 0.4], [5.7, 1.3], [5.5, 2.95], [5.3, 3.08], [-5.5, 3.08], [-5.66, 2.9], [-5.66, 0.5]], 2.5, 0.12), c, 0, 0.35), paint(box(2.53, 0.95, 10.4, 0, 2.05, 0.1), "#161c20", 0, 1), paint(box(2.0, 1.0, 0.05, 0, 2.05, -5.78), "#161c20", 0, 1), paint(box(1.5, 0.28, 0.05, 0, 2.82, -5.76), "#1b1512"), paint(box(1.2, 0.16, 0.06, 0, 2.82, -5.77), "#ff9a1f", 0.9), paint(box(0.6, 0.14, 0.03, 0, 0.72, -5.79), "#e9c22a")];
+  for (let i = 0; i < 9; i++) for (const x of [-1.27, 1.27]) g.push(paint(box(0.05, 0.98, 0.1, x, 2.05, -4.6 + i * 1.2), c)); for (const k of [-1, 1]) g.push(paint(box(0.2, 0.42, 0.05, k * 1.05, 1.15, -5.79), "#c0150c", 0.4), ...wheel(0.5, 0.3, k * 1.12, 3.5), ...wheel(0.5, 0.3, k * 1.12, -3.2));
+  return join(g);
+}
