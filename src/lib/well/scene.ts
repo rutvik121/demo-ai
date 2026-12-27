@@ -109,10 +109,18 @@ export class Well {
       const nrm = baked ? "mat3(modelMatrix)*normal" : "normal";
       s.vertexShader = s.vertexShader
         .replace("#include <common>", `#include <common>\n${baked ? "attribute vec4 bake;" : ""} varying vec3 vP,vN; varying vec4 vB;`)
-        .replace("#include <begin_vertex>", `#include <begin_vertex>\nvP=(${space}).xyz; vN=normalize(${nrm}); vB=${baked ? "bake" : "vec4(.27,.25,.25,.62)"};`);
+        .replace("#include <begin_vertex>", `#include <begin_vertex>\nvP=(${space}).xyz;
+#ifdef USE_INSTANCING
+vP=(instanceMatrix*vec4(position,1.)).xyz;
+#endif
+ vN=normalize(${nrm}); vB=${baked ? "bake" : "vec4(.27,.25,.25,.62)"};`);
       s.fragmentShader = s.fragmentShader
         .replace("#include <common>", /* glsl */ `#include <common>
           varying vec3 vP,vN; varying vec4 vB; uniform sampler2D tS,tN; uniform float uT; ${NOISE}
+          // From shader-skills glsl/water.glsl (MIT): light focused by ripples
+          float causticLace(vec2 p,float time,float footprint){ vec2 q=p+.22*vec2(sin(1.7*p.y+time),cos(1.3*p.x-.7*time));
+            float f=sin(2.9*q.x+q.y)+.80*sin(2.6*q.y-1.2*q.x); float width=clamp(2.*footprint,.16,.42);
+            float line=1.-smoothstep(.055,.055+width,abs(f)); return mix(line,.085,smoothstep(.08,.32,footprint)); }
           vec3 W; vec3 tri(sampler2D t,vec3 p){return texture2D(t,p.zy).rgb*W.x+texture2D(t,p.xz).rgb*W.y+texture2D(t,p.xy).rgb*W.z;}`)
         .replace("#include <color_fragment>", /* glsl */ `#include <color_fragment>
           vec3 nn=normalize(vN); W=pow(abs(nn),vec3(6.)); W/=W.x+W.y+W.z;
@@ -120,12 +128,20 @@ export class Well {
           vec3 al=mix(tri(tS,q),tri(tS,q*.31+.4),.32);
           // Blocks: each course is broken into stones of uneven length
           float dent=1.; ${baked ? /* glsl */ `
-          float course=floor((vP.y+.93)/.21+.02); float run=abs(nn.x)>.6?vP.z:vP.x; float len=.62+.25*h2(vec2(course,id));
+          float course=floor((vP.y+.93)/.21+.02); float run=abs(nn.x)>.6?vP.z:vP.x; float len=1.05+.75*h2(vec2(course,id));
           float bx=run/len+h2(vec2(course*3.1,id+2.)); float bid=floor(bx); float e=abs(fract(bx)-.5);
           float near=smoothstep(14.,3.,length(vViewPosition)); float jw=mix(.006,.004,near)/len;
           float j=smoothstep(.5-jw*2.2,.5-jw*.6,e+(n2(vP.xz*22.+vP.y*17.)-.5)*.012);
           al*=.84+.32*h2(vec2(bid,course+id)); al=mix(al,al.brg*vec3(1.35,1.,.62),.10*h2(vec2(bid+4.,course)));
-          al*=1.-.6*j; dent=1.-j;` : ""}
+          al*=1.-.48*j; dent=1.-j;
+          // Worn pale lips and dark feet, so every step reads
+          float lift=fract((vP.y+.93)/.21); float wall=(1.-smoothstep(.3,.6,abs(nn.y)))*step(-.92,vP.y)*step(vP.z,-1.7);
+          float ragged=(f2(vec2(run*7.,course))-.5)*.16;
+          al*=1.+.42*wall*smoothstep(.80,.97,lift+ragged); al*=1.-.42*wall*smoothstep(.24,.0,lift+ragged*.6);
+          al*=1.+.22*smoothstep(.6,.9,nn.y)*step(vP.z,-1.7);
+          // Black rain streaks below each terrace
+          float tier=fract((vP.y+.93)/1.26); float soot=smoothstep(.50,.74,f2(vec2(run*2.3+id,vP.y*.22)))*smoothstep(.15,.95,tier)*(1.-smoothstep(.5,.8,nn.y));
+          al=mix(al,al*vec3(.30,.27,.25),soot*.75*step(vP.z,-1.7));` : ""}
           float up=smoothstep(.6,.9,nn.y);
           al*=mix(1.,.86+.3*f2(vP.xz*3.),up);
           ${baked ? /* glsl */ `// Damp climbs from the water: dark, then a green line
@@ -137,10 +153,20 @@ export class Well {
         .replace("#include <roughnessmap_fragment>", "float roughnessFactor=mix(.93,.28,wet);")
         .replace("#include <normal_fragment_maps>", /* glsl */ `
           { vec3 a=texture2D(tN,q.zy).xyz*2.-1., b=texture2D(tN,q.xz).xyz*2.-1., c=texture2D(tN,q.xy).xyz*2.-1.;
+            float fine=smoothstep(9.,1.2,length(vViewPosition));
+            vec3 a2=texture2D(tN,q.zy*3.7+.3).xyz*2.-1., b2=texture2D(tN,q.xz*3.7+.3).xyz*2.-1., c2=texture2D(tN,q.xy*3.7+.3).xyz*2.-1.;
+            a.xy+=a2.xy*.7*fine; b.xy+=b2.xy*.7*fine; c.xy+=c2.xy*.7*fine;
             vec3 wn=normalize(nn+(vec3(0.,a.y,a.x)*W.x+vec3(b.x,0.,b.y)*W.y+vec3(c.x,c.y,0.)*W.z)*${baked ? "mix(1.15,.45,wet)" : ".6"});
             normal=normalize((viewMatrix*vec4(${baked ? "wn" : "normalize(mat3(1.)*wn)"},0.)).xyz); }`)
         .replace("#include <lights_fragment_end>", /* glsl */ `#include <lights_fragment_end>
-          reflectedLight.indirectDiffuse+=vB.rgb*vB.rgb*3.*(.55+.45*dent)*diffuseColor.rgb;`);
+          reflectedLight.indirectDiffuse+=vB.rgb*vB.rgb*3.*(.55+.45*dent)*diffuseColor.rgb;
+          ${baked ? /* glsl */ `{ // Sun thrown back up by the water, and bent down through it
+            float hgt=vP.y-(${WATER.toFixed(2)}); vec2 cp=(abs(nn.x)>.6?vP.zy:abs(nn.y)>.6?vP.xz:vP.xy)*vec2(1.7,2.3);
+            float fp=max(fwidth(cp.x),fwidth(cp.y))*2.2;
+            float lace=causticLace(cp*1.2,uT*.7,fp)+.6*causticLace(cp*1.9+4.,-uT*.55,fp*1.6);
+            float patchy=smoothstep(.35,.7,f2(cp*.55+vec2(uT*.05,-uT*.03))); float sunny=smoothstep(-2.4,-4.6,vP.z)*patchy*smoothstep(-4.6,-3.2,vP.x);
+            float wash=hgt>0.?exp(-hgt*1.15)*(1.-smoothstep(.2,.7,nn.y))*.62:.8;
+            reflectedLight.indirectDiffuse+=vec3(1.,.80,.50)*lace*wash*sunny*diffuseColor.rgb*1.5; }` : ""}`);
     };
     m.customProgramCacheKey = () => `stone${baked}`;
     return m;
@@ -165,6 +191,14 @@ export class Well {
     wall.position.set(0, -0.75, 0.75);
     wall.castShadow = true;
     this.scene.add(wall);
+    // Solid cores behind the left terraces, so no sun slips through the joints
+    for (let t = 0; t < 5; t++) {
+      const top = -0.93 + t * 1.26 - 0.05, inner = -4.7 - t * 0.95 - 0.07;
+      const core = new THREE.Mesh(new THREE.BoxGeometry(5, top + 3, 16), wall.material);
+      core.position.set(inner - 2.5, (top - 3) / 2, -6.8);
+      core.castShadow = true;
+      this.scene.add(core);
+    }
   }
 
   private addSky() {
@@ -299,6 +333,7 @@ export class Well {
       this.scene.add(o);
       this.floaters.push({ o, x, z, seed: i });
     });
+    this.addLife(make);
     // On the steps beside you
     for (const [x, y, z] of [[-0.80, -0.63, -0.75], [1.02, -0.76, -1.17], [-1.22, -0.89, -1.58]]) {
       const o = make();
@@ -331,6 +366,68 @@ export class Well {
       o.position.set(0.28 + rand(i) * 0.42, -0.632, -0.70 - rand(i + 4) * 0.08);
       o.rotation.y = i;
       this.scene.add(o);
+    }
+  }
+
+  /** Dust in the sun, weeds in the joints, and lamps on the far steps. */
+  private addLife(lamp: () => THREE.Group) {
+    const n = 420;
+    const p = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) p.set([(rand(i) - 0.5) * 8, -0.9 + rand(i + 0.3) * 3.4, -2.6 - rand(i + 0.7) * 5], i * 3);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(p, 3));
+    const dust = new THREE.Points(g, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: this.u,
+      vertexShader: `uniform float uT; varying float a; void main(){ vec3 q=position; float s=q.x*13.+q.z*7.;
+        q+=vec3(sin(uT*.11+s),sin(uT*.17+s*1.7)*.6,cos(uT*.13+s))*.22; vec4 v=viewMatrix*vec4(q,1.);
+        // Lit only where the sun clears the wall you look out of
+        a=smoothstep(.0,.6,(q.y-1.7)+(-q.z)*1.27)*(.25+.75*fract(s*3.7))*(.6+.4*sin(uT*.9+s*5.)); gl_PointSize=clamp(13./-v.z,1.,4.); gl_Position=projectionMatrix*v; }`,
+      fragmentShader: `varying float a; void main(){ float r=length(gl_PointCoord-.5); gl_FragColor=vec4(vec3(1.,.80,.52)*a*.42*smoothstep(.5,.0,r),1.); }`,
+    }));
+    dust.frustumCulled = false;
+    this.scene.add(dust);
+
+    const blades: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 26; i++) {
+      const b = new THREE.PlaneGeometry(0.009, 1, 1, 5).translate(0, 0.5, 0);
+      const q = b.attributes.position;
+      const len = 0.09 + 0.15 * rand(i + 3), lean = 0.25 + rand(i) * 0.9;
+      const col = new Float32Array(q.count * 3);
+      for (let k = 0; k < q.count; k++) {
+        const y = q.getY(k);
+        q.setXYZ(k, q.getX(k) * (1 - y * 0.92), y * len * (1 - y * lean * 0.28), y * y * len * lean);
+        const c = new THREE.Color("#2c3a12").lerp(new THREE.Color(rand(i) > 0.7 ? "#a8924a" : "#6f8a2c"), y);
+        col.set([c.r, c.g, c.b], k * 3);
+      }
+      b.setAttribute("color", new THREE.BufferAttribute(col, 3));
+      b.rotateY(rand(i + 20) * 6.3);
+      b.translate((rand(i + 40) - 0.5) * 0.05, 0, (rand(i + 60) - 0.5) * 0.05);
+      blades.push(b);
+    }
+    const tuft = mergeGeometries(blades)!;
+    tuft.computeVertexNormals();
+    const spots: [number, number, number, number][] = [[-1.52, -0.5, -0.34, 1], [1.44, -0.63, -0.70, 0.9], [0.18, -0.76, -1.20, 0.55], [-0.45, -0.89, -1.62, 0.6], [1.9, -0.89, -1.60, 0.9]];
+    for (let i = 0; i < 34; i++) {
+      const tier = Math.floor(rand(i + 100) * 4);
+      const far = rand(i + 7) > 0.35;
+      const y = -0.93 + tier * 1.26, o = (tier + 1) * 0.95;
+      const run = rand(i + 200);
+      spots.push(far ? [(run - 0.5) * 9, y, -7.8 - o + 0.05, 1.3 + rand(i)] : [(run > 0.5 ? 1 : -1) * (4.7 + o - 0.05), y, -1.5 - rand(i + 300) * 6, 1.3 + rand(i)]);
+    }
+    const weeds = new THREE.InstancedMesh(tuft, new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.8, emissive: "#141a06" }), spots.length);
+    spots.forEach(([x, y, z, s], i) => {
+      weeds.setMatrixAt(i, new THREE.Matrix4().makeRotationY(i * 2.1).scale(new THREE.Vector3(s, s, s)).setPosition(x, y, z));
+    });
+    weeds.frustumCulled = false;
+    weeds.receiveShadow = true;
+    this.scene.add(weeds);
+
+    for (const [x, tier] of [[-3.4, 0], [-1.18, 0], [1.18, 0], [3.5, 0], [-2.3, 1], [2.4, 1], [0.05, 1]]) {
+      const l = lamp();
+      l.scale.setScalar(1.7);
+      l.position.set(x, -0.94 + tier * 1.26, -7.8 - tier * 0.95 - 0.12);
+      l.rotation.y = 1.2 - rand(x) * 2.4;
+      this.scene.add(l);
     }
   }
 
@@ -367,12 +464,34 @@ export class Well {
     outer.receiveShadow = true;
     this.frame.add(outer);
     const top = Math.max(-hh + 0.015, -0.52); // tall screens get a deeper sill
+    // Carved edge: a raised band and a string of beads that follow the arch
+    const arch = [...pts, ...left].filter((p) => p.y > -hh - 0.2);
+    const curve = new THREE.CatmullRomCurve3(arch.map((p, i) => {
+      const a = arch[Math.max(0, i - 1)], b = arch[Math.min(arch.length - 1, i + 1)];
+      const d = b.clone().sub(a).normalize();
+      return new THREE.Vector3(p.x + d.y * small * 0.05, p.y - d.x * small * 0.05, 0);
+    }), false, "centripetal");
+    const length = curve.getLength();
+    const band = new THREE.Mesh(new THREE.TubeGeometry(curve, 260, small * 0.017, 10), mat);
+    band.position.z = -0.024;
+    band.receiveShadow = true;
+    this.frame.add(band);
+    const gap = small * 0.05;
+    const beads = new THREE.InstancedMesh(new THREE.SphereGeometry(small * 0.021, 18, 12), mat, Math.floor(length / gap));
+    for (let i = 0; i < beads.count; i++) {
+      const p = curve.getPointAt((i + 0.5) / beads.count);
+      const t = curve.getTangentAt((i + 0.5) / beads.count);
+      beads.setMatrixAt(i, new THREE.Matrix4().setPosition(p.x + t.y * small * 0.052, p.y - t.x * small * 0.052, -0.022));
+    }
+    beads.receiveShadow = true;
+    beads.frustumCulled = false;
+    this.frame.add(beads);
     const sill = new THREE.Mesh(new THREE.BoxGeometry(hw * 2 + 1, top + hh + 0.3, 0.2), mat);
     sill.receiveShadow = true;
     sill.position.set(0, (top - hh - 0.3) / 2, -0.1);
     this.frame.add(sill);
-    const fill = new THREE.PointLight("#ffd9ac", 0.9, 3, 1.5);
-    fill.position.set(-hw * 0.4, hh * 0.3, 0.55);
+    const fill = new THREE.PointLight("#ffdcb4", 1.5, 3.4, 1.5);
+    fill.position.set(-hw * 0.55, hh * 0.75, 0.42);
     this.frame.add(fill);
     // Garlands hang on your side of the window
     const size = small * 0.052;

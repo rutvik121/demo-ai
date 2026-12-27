@@ -32,9 +32,10 @@ static void build(void) {
     float in = o + LEDGE; // the wall that rises from this terrace
     for (int k = 0; k < N; k++) {
       float half = u * .5f * (1 - (k + .02f) / N), y0 = y + k * STEP, y1 = y0 + STEP;
-      for (int i = -4; i <= 4; i++) { float c = i * u; if (fabsf(c) > HX + o + .2f) continue;
+      for (int i = -4; i <= 4; i++) { float c = i * u + (t & 1) * u * .5f; // each tier sits half a flight along, so the zigzags interlock
+        if (fabsf(c) > HX + o + .2f) continue;
         box(c - half, c + half, y0, y1, Z - in - .1f, Z - in + FLIGHT); }
-      for (int i = 0; i < 5; i++) { float c = -1.1f - i * u; if (c - u * .5f < Z - o - .3f) continue;
+      for (int i = 0; i < 5; i++) { float c = -1.1f - i * u - (t & 1) * u * .5f; if (c - u * .5f < Z - o - .3f) continue;
         box(-HX - in - .1f, -HX - in + FLIGHT, y0, y1, c - half, c + half);
         box(HX + in + .1f, HX + in - FLIGHT, y0, y1, c - half, c + half); }
     }

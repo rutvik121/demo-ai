@@ -27,4 +27,5 @@ Test bed for trying out libraries and agent skills before using them elsewhere.
 ## Third-party assets
 
 - `public/baori/water_n.jpg`: water normals from the three.js examples (MIT)
+- Water light and stone cracks: adapted from shader-skills (MIT, gokayfem)
 - `public/mediapipe`: MediaPipe face detection (Apache 2.0)
