@@ -27,7 +27,7 @@ const HTML = `
 <button class="go">Use my camera</button><button class="alt">Use the mouse instead</button>
 <small>The camera only finds where your head is. The video stays in this tab and is never sent or saved.</small></div>`;
 
-export function mountWell(root: HTMLElement, locate: (file: string) => string) {
+export function mountWell(root: HTMLElement, locate: (file: string) => string, camera = true) {
   const style = document.createElement("style");
   style.textContent = CSS;
   document.head.append(style);
@@ -36,13 +36,21 @@ export function mountWell(root: HTMLElement, locate: (file: string) => string) {
   const $ = <T extends HTMLElement>(s: string) => root.querySelector<T>(s)!;
   const [intro, bar, status, go] = [$(".well-intro"), $(".well-bar"), $("[role=status]"), $<HTMLButtonElement>(".go")];
 
+  const ready = camera ? "Use my camera" : "Look around";
+  if (!camera) {
+    // For hosts that block the webcam
+    $("p").textContent = "Your screen is a window onto a stepwell. Move the mouse to look around.";
+    $("small").textContent = "Scroll to lean in. This page can't use a camera, so it follows your pointer.";
+    $(".alt").remove();
+  }
+
   let well: Well;
   try {
     well = new Well($<HTMLCanvasElement>("canvas"));
   } catch {
     $("p").textContent = "This browser can't draw 3D graphics. Try Chrome with hardware acceleration on.";
     go.remove();
-    $(".alt").remove();
+    root.querySelector(".alt")?.remove();
     return () => {};
   }
 
@@ -51,7 +59,7 @@ export function mountWell(root: HTMLElement, locate: (file: string) => string) {
   well.load(locate).then(
     () => {
       go.disabled = false;
-      go.textContent = "Use my camera";
+      go.textContent = ready;
     },
     (err) => {
       console.error(err);
@@ -95,6 +103,7 @@ export function mountWell(root: HTMLElement, locate: (file: string) => string) {
   };
 
   go.onclick = async () => {
+    if (!camera) return enter("mouse");
     go.disabled = true;
     go.textContent = "Starting the camera";
     const t = new HeadTracker(locate);
@@ -115,9 +124,9 @@ export function mountWell(root: HTMLElement, locate: (file: string) => string) {
             : "The camera could not start. Close other apps that use it and try again, or use the mouse.";
     }
     go.disabled = false;
-    go.textContent = "Use my camera";
+    go.textContent = ready;
   };
-  $(".alt").onclick = () => enter("mouse");
+  if (camera) $(".alt").onclick = () => enter("mouse");
   $(".exit").onclick = leave;
   $(".recentre").onclick = () => tracker?.recentre();
 
