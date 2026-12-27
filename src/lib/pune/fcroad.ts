@@ -589,11 +589,13 @@ export class FCRoad {
 
   private people() {
     type Pose = "walk" | "stand" | "chat" | "phone" | "sit" | "chai";
-    const N: Record<Pose, number> = { walk: 3, stand: 2, chat: 4, phone: 1, sit: 2, chai: 1 };
+    const N: Record<Pose, [number, number]> = { walk: [3, 6], stand: [2, 4], chat: [4, 7], phone: [2, 2], sit: [3, 4], chai: [2, 2] };
     let c = 0;
-    const add = (pose: Pose, x: number, z: number, a: number, her = R(c * 2.7 + 1) > 0.5) => { c++; this.crowd(`${pose}_${her ? "f" : "m"}${Math.floor(R(c * 1.37 + 3) * N[pose])}`, x, z, a, look(Math.floor(R(c * 0.77 + 9) * 40), her), pose === "sit" ? 0 : undefined); };
+    const add = (pose: Pose, x: number, z: number, a: number, her = R(c * 2.7 + 1) > 0.5) => { c++; this.crowd(`${pose}_${her ? "f" : "m"}${Math.floor(R(c * 1.37 + 3) * N[pose][her ? 1 : 0])}`, x, z, a, look(Math.floor(R(c * 0.77 + 9) * 40), her), pose === "sit" ? 0 : undefined); };
     /** Friends in a loose ring, all turned to the middle. */
-    const ring = (x: number, z: number, n: number, r = 0.62, pose: Pose = "chat") => { const t0 = R(x + z) * 6; for (let i = 0; i < n; i++) { const t = t0 + (i / n) * 6.283 + (R(z + i) - 0.5) * 0.3; add(i === 1 && n > 3 ? "phone" : i % 3 === 2 ? "stand" : pose, x + Math.cos(t) * r, z + Math.sin(t) * r, Math.atan2(-Math.cos(t), -Math.sin(t))); } };
+    const ring = (x: number, z: number, n: number, r = 0.62, pose: Pose = "chat") => { const t0 = R(x + z) * 6; for (let i = 0; i < n; i++) { const t = t0 + (i / n) * 6.283 + (R(z + i) - 0.5) * 0.3; add(i === 1 && n > 3 ? "phone" : i % 3 === 2 ? "stand" : pose, x + Math.cos(t) * r, z + Math.sin(t) * r, Math.atan2(-Math.cos(t), -Math.sin(t)), (i + Math.floor(R(x * 3 + z) * 2)) % 2 === 0); } };
+    /** Girls out together, three across. */
+    const trio = (x: number, z: number, a: number) => { for (const e of [-1, 0, 1]) add("walk", x + Math.cos(a) * e * 0.56, z - Math.sin(a) * e * 0.56 + (e ? 0.12 : 0), a - e * 0.1, true); };
     const pair = (x: number, z: number, a: number, pose: Pose = "walk") => { const s = 0.29; add(pose, x + Math.cos(a) * s, z - Math.sin(a) * s, a + 0.16, false); add(pose, x - Math.cos(a) * s, z + Math.sin(a) * s, a - 0.16, true); };
     // Outside Goodluck
     ring(-9.4, -5.2, 4); ring(-10.2, -10.4, 5, 0.75); ring(-8.6, -15.2, 3); pair(-9.4, -1.9, 2.6); pair(-8.2, -18.5, 0.1); pair(-10.6, -13.6, 1.4, "chat"); add("phone", -7.7, -8, 1.5); pair(-14.8, -0.9, 1.3);
@@ -602,10 +604,11 @@ export class FCRoad {
     // The wait for a table at Vaishali
     for (let i = 0; i < 22; i++) add(pick(["stand", "chat", "phone", "chat"], i * 1.7), 9.6 + R(i + 4) * 1.5, -39.5 - i * 0.5 - R(i) * 0.2, R(i + 8) > 0.5 ? 1.57 + (R(i) - 0.5) : R(i + 2) * 6.28);
     // On parked scooters, side on, with friends standing opposite
-    for (const z of [2.2, -5.1, -11.6, -17.8, -36.8, -42, -47.5]) { for (let i = 0; i < 2 + (R(z) > 0.5 ? 1 : 0); i++) add("sit", 7.02 + R(z + i) * 0.08, z + i * 0.7, -Math.PI / 2 + (i ? -0.25 : 0.25)); if (R(z + 1) > 0.35) pair(6.15, z + 0.4, Math.PI / 2, "chat"); }
+    for (const z of [2.2, -5.1, -11.6, -17.8, -36.8, -42, -47.5]) { for (let i = 0; i < 2 + (R(z) > 0.5 ? 1 : 0); i++) add("sit", 7.02 + R(z + i) * 0.08, z + i * 0.7, -Math.PI / 2 + (i ? -0.25 : 0.25), i === 1); if (R(z + 1) > 0.2) pair(6.15, z + 0.4, Math.PI / 2, "chat"); }
     // Couples and strollers, both ways
     for (let i = 0; i < 34; i++) { const e = R(i + 0.5) > 0.3, z = 8 - R(i * 2.3) * 105, x = e ? 9.4 + R(i + 6) * 2.3 : -8.6 - R(i + 6) * 1.7; if (!e && z > -1) continue; const a = (R(i + 9) > 0.5 ? 0 : Math.PI) + (R(i + 3) - 0.5) * 0.3; if (i % 4) pair(x, z, a); else add("walk", x, z, a); }
     for (let i = 0; i < 7; i++) ring(e2(i), -52 - i * 8, 3 + (i % 3));
+    trio(-9.3, 0.0 - 3.4, 0.05); trio(10.3, -18.4, 3.1); trio(-9.2, -21.6, 3.2); trio(10.2, 1.0, 0.1); trio(10.4, -31.6, 0.05); trio(2.2, -33.2, 1.5);
     // Crossing over, as everyone does
     pair(-3.7, -31.7, 1.57); pair(1.5, -32.4, -1.5); add("walk", 4.3, -31.9, 1.6); pair(4.6, -17.5, 1.7); add("walk", -4.6, -24, -1.4);
     function e2(i: number) { return i % 2 ? 10.8 : -9.3; }
@@ -636,9 +639,9 @@ const SHOP: Record<string, number> = { "कॉलेज कॅफे": 1, "DENIM
 
 /** Clothes, skin and hair for one person. */
 function look(n: number, her = false): Look {
-  const skin = pick(["#94674f", "#a87a5e", "#7a5340", "#b58a6b", "#865c46"], n * 1.3 + 1), top = pick<[string, number]>([["#dfe3e6", K.cloth], ["#a83a32", K.floral], ["#2f5d86", K.checks], ["#d9b24a", K.cloth], ["#3f7a66", K.floral], ["#e8e2d4", K.stripes], ["#7a4a7a", K.cloth], ["#26272c", K.cloth], ["#c9704a", K.checks], ["#8fb0c4", K.cloth], ["#c98a9c", K.floral], ["#59663e", K.cloth], ["#2c3a5a", K.stripes], ["#b9a58a", K.checks], ["#8a2f3a", K.cloth], ["#f0ece2", K.cloth]], n * 2.17 + 5); if (!her && top[1] === K.floral) { top[0] = pick(["#d5d9dc", "#41597a", "#8a8f94", "#3a4a3c"], n * 3.3); top[1] = K.cloth; }
+  const skin = pick(["#94674f", "#a87a5e", "#7a5340", "#b58a6b", "#865c46"], n * 1.3 + 1), top: [string, number] = her ? pick<[string, number]>([["#ece8df", K.cloth], ["#1d1e22", K.cloth], ["#c9808e", K.cloth], ["#8fa88c", K.cloth], ["#a4343a", K.floral], ["#7d9cbc", K.cloth], ["#d8c7a4", K.cloth], ["#5b2f4a", K.cloth], ["#2f4668", K.floral], ["#d0743f", K.cloth], ["#ddd7ca", K.stripes], ["#b7a3c9", K.cloth], ["#7a2430", K.cloth]], n * 2.17 + 5) : pick<[string, number]>([["#d9dcde", K.cloth], ["#2f5d86", K.checks], ["#26272c", K.cloth], ["#c9704a", K.checks], ["#59663e", K.cloth], ["#41597a", K.cloth], ["#b9a58a", K.checks], ["#8a2f3a", K.cloth], ["#ddd6c8", K.stripes], ["#8a8f94", K.cloth], ["#3a4a3c", K.cloth], ["#c79a3c", K.cloth], ["#5c7f96", K.cloth]], n * 2.17 + 5);
   const legs = pick<[string, number]>([["#36486e", K.denim], ["#1f2126", K.cloth], ["#6f86a8", K.denim], ["#7d6c54", K.cloth], ["#27324c", K.denim]], n * 3.7), P = PART;
-  return { [P.skin]: [skin, K.skin], [P.lips]: ["#7d463e", K.skin], [P.eye]: ["#d9d4cb", K.glass], [P.iris]: ["#1a100c", K.glass], [P.hair]: [pick(["#15100d", "#1b130f", "#241812"], n), K.hair], [P.top]: top, [P.legs]: legs, [P.shoe]: [pick(["#2a2522", "#d9d5cc", "#6b4229", "#8a2f2a", "#39414c"], n * 5), K.matte], [P.sole]: ["#d8d4cb", K.matte], [P.bag]: [pick(["#23344f", "#5f2320", "#2b2c2f", "#5a5d3a"], n * 7), K.cloth], [P.strap]: ["#1b1b1f", K.matte], [P.scarf]: [pick(["#d9a93c", "#efe6d2", "#b3405a", "#3f7a8a"], n * 9), K.cloth], [P.phone]: ["#0c0d10", K.glass], [P.cup]: ["#b87a45", K.glass], [P.helm]: [pick(["#22252b", "#a9adb2", "#7d1c22", "#23406a"], n * 4), K.paint], [P.visor]: ["#0b0e11", K.glass], [P.beard]: ["#2a1f1a", K.matte] };
+  return { [P.skin]: [skin, K.skin], [P.lips]: ["#7d463e", K.skin], [P.eye]: ["#d9d4cb", K.glass], [P.iris]: ["#1a100c", K.glass], [P.hair]: [pick(["#15100d", "#1b130f", "#2c1c13", "#3a2316"], her ? n * 1.9 : n % 2), K.hair], [P.top]: top, [P.legs]: legs, [P.shoe]: [pick(["#2a2522", "#d9d5cc", "#6b4229", "#8a2f2a", "#39414c"], n * 5), K.matte], [P.sole]: ["#d8d4cb", K.matte], [P.bag]: [pick(["#23344f", "#5f2320", "#2b2c2f", "#5a5d3a"], n * 7), K.cloth], [P.strap]: ["#1b1b1f", K.matte], [P.scarf]: [pick(["#d9a93c", "#efe6d2", "#b3405a", "#3f7a8a"], n * 9), K.cloth], [P.phone]: ["#0c0d10", K.glass], [P.cup]: ["#b87a45", K.glass], [P.helm]: [pick(["#22252b", "#a9adb2", "#7d1c22", "#23406a"], n * 4), K.paint], [P.visor]: ["#0b0e11", K.glass], [P.beard]: ["#2a1f1a", K.matte], [P.jacket]: pick<[string, number]>([["#4a6388", K.denim], ["#1b1c20", K.cloth], ["#5d5a3e", K.cloth], ["#7c93ad", K.denim], ["#6b3b2a", K.cloth]], n * 6.1) };
 }
 function ride(n: number, moto: boolean): Look {
   const c = moto ? ["#16181b", "#16181b", "#6e141b", "#1b2c4f", "#2a2c30", "#16181b"] : ["#8f9499", "#a9acad", "#2b2d31", "#6b1a22", "#24365c", "#9a9fa3", "#b4b2ab", "#3e4a52", "#7d2b2f"], P = PART;

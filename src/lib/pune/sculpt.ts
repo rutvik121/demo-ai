@@ -6,7 +6,7 @@ export type Sculpts = { meta: Record<string, Lod[]>; bin: ArrayBuffer };
 /** How a surface behaves: see the shader below. */
 export const K = { skin: 0, cloth: 1, denim: 2, hair: 3, matte: 4, paint: 5, metal: 6, glass: 7, lit: 8, floral: 9, checks: 10, stripes: 11 } as const;
 export type Look = Record<number, [string, number]>;
-export const PART = { skin: 0, lips: 1, eye: 2, iris: 3, hair: 4, top: 5, legs: 6, shoe: 7, sole: 8, bag: 9, strap: 10, scarf: 11, phone: 12, cup: 13, helm: 14, visor: 15, beard: 16, paint: 20, trim: 21, seat: 22, silver: 23, engine: 24, lamp: 25, tail: 26, amber: 27, plate: 28, tyre: 29, disc: 30 } as const;
+export const PART = { skin: 0, lips: 1, eye: 2, iris: 3, hair: 4, top: 5, legs: 6, shoe: 7, sole: 8, bag: 9, strap: 10, scarf: 11, phone: 12, cup: 13, helm: 14, visor: 15, beard: 16, jacket: 17, paint: 20, trim: 21, seat: 22, silver: 23, engine: 24, lamp: 25, tail: 26, amber: 27, plate: 28, tyre: 29, disc: 30 } as const;
 
 export async function loadSculpts(locate: (f: string) => string): Promise<Sculpts> {
   const [meta, bin] = await Promise.all([fetch(locate("models.json")).then((r) => r.json()), fetch(locate("models.bin")).then((r) => r.arrayBuffer())]);

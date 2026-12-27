@@ -30,13 +30,13 @@ static float ns(V p) { int x = floorf(p.x), y = floorf(p.y), z = floorf(p.z); fl
 static float key(float t, const float (*k)[4], int n, int c) { if (t <= k[0][0]) return k[0][c]; for (int i = 1; i < n; i++) if (t < k[i][0]) { float f = (t - k[i - 1][0]) / (k[i][0] - k[i - 1][0]); f = f * f * (3 - 2 * f); return k[i - 1][c] + (k[i][c] - k[i - 1][c]) * f; } return k[n - 1][c]; }
 
 // ---------- people ----------
-enum { SKIN = 0, LIPS, EYE, IRIS, HAIR, TOP, LEGS, SHOE, SOLE, BAG, STRAP, SCARF, PHONE, CUP, HELM, VISOR, BEARD, PAINT = 20, TRIM, SEAT, SILVER, ENGINE, LAMP, TAIL, AMBER, PLATE, TYRE, DISC };
-typedef struct { int her, top, hair, beard, bag, scarf, phone, cup, helm; float yaw, pitch, fat; V pel, lean; V kn[2], an[2], el[2], ha[2]; float toe[2], curl[2], fyaw[2]; float ht; int seed, sit; } Man;
+enum { SKIN = 0, LIPS, EYE, IRIS, HAIR, TOP, LEGS, SHOE, SOLE, BAG, STRAP, SCARF, PHONE, CUP, HELM, VISOR, BEARD, JACKET, PAINT = 20, TRIM, SEAT, SILVER, ENGINE, LAMP, TAIL, AMBER, PLATE, TYRE, DISC };
+typedef struct { int her, top, hair, beard, bag, scarf, phone, cup, helm; int jac, wide; float yaw, pitch, fat, jaw, nose, mouth; V pel, lean; V kn[2], an[2], el[2], ha[2]; float toe[2], curl[2], fyaw[2]; float ht; int seed, sit; } Man;
 static Man M;
 static V HC, NB, SH[2], HP[2], HX, HY, HZ;
 static V up(V o) { return add(M.pel, add(o, v(M.lean.x * o.y, 0, M.lean.z * o.y))); }
 static void rig(void) {
-  float w = M.her ? .139f : .163f;
+  float w = M.her ? .128f : .163f;
   NB = up(v(0, .5, -.012)); HC = up(v(0, .65, .018));
   for (int i = 0; i < 2; i++) { float s = i ? 1 : -1; SH[i] = up(v(s * w, .422, -.012)); HP[i] = add(M.pel, v(s * .088f, -.02, 0)); }
   float a = M.yaw, b = M.pitch; HX = v(cosf(a), 0, -sinf(a)); HZ = v(sinf(a) * cosf(b), -sinf(b), cosf(a) * cosf(b)); HY = cross(HZ, HX);
@@ -44,19 +44,19 @@ static void rig(void) {
 static V hd(V p) { V q = sub(p, HC); return v(dot(q, HX), dot(q, HY), dot(q, HZ)); }
 static float skull(V h) {
   float d = ell(h, v(0, .036, -.014), v(.075, .09, .095));
-  d = sm(d, ell(h, v(0, -.042, .02), v(M.her ? .051f : .056f, .068, .062)), .045);
+  d = sm(d, ell(h, v(0, -.042 - .006f * (M.jaw - 1) * 4, .02), v((M.her ? .0465f : .056f) * M.jaw, .068, .062)), .045);
   return d;
 }
 static float face(V h) {
   float ax = fabsf(h.x); V m = v(ax, h.y, h.z);
   float d = skull(h);
   d = sm(d, ell(m, v(.036, -.024, .052), v(.024, .022, .024)), .025);
-  d = sm(d, ell(h, v(0, M.her ? -.088f : -.094f, .056), v(.02, .016, .018)), .03);
-  d = sm(d, rc(m, v(.008, .031, .077), v(.044, .03, .063), .0085, .006), .018);
+  d = sm(d, ell(h, v(0, M.her ? -.089f : -.094f, .056), v(M.her ? .014f : .02f, .014, .016)), .03);
+  d = sm(d, rc(m, v(.008, .031, .077), v(.044, .03, .063), M.her ? .006f : .0085f, .005), .018);
   d = -sm(-d, ell(m, v(.031, .011, .094), v(.018, .011, .017)), .014);
-  d = sm(d, rc(h, v(0, .017, .081), v(0, -.021, .1), .0062, .0095), .013);
+  d = sm(d, rc(h, v(0, .017, .081), v(0, -.021f + .02f * (M.nose - 1), (M.her ? .0885f : .092f) + .008f * M.nose), .0062, (M.her ? .0078f : .0095f) * (.6f + .4f * M.nose)), .013);
   d = sm(d, ell(m, v(.0095, -.026, .09), v(.0075, .006, .009)), .007);
-  d = sm(d, ell(h, v(0, -.053, .076), v(.021, .0085, .011)), .008);
+  d = sm(d, ell(v(h.x, h.y - 13 * h.x * h.x, h.z), v(0, -.053, .076), v(.021f * M.mouth, .0085, .011)), .008);
   d = sm(d, ell(m, v(.077, -.002, -.008), v(.008, .029, .017)), .008);
   return d;
 }
@@ -70,16 +70,16 @@ static float hand(V p, int i) {
   return r;
 }
 static float skin(V p) {
-  float d = face(hd(p)); d = sm(d, rc(p, add(NB, v(0, -.03, 0)), add(HC, mul(HY, -.07)), M.her ? .046 : .056, M.her ? .043 : .051), .035);
+  float d = face(hd(p)); d = sm(d, rc(p, add(NB, v(0, -.03, 0)), add(HC, mul(HY, -.07)), M.her ? .04f : .056f, M.her ? .037f : .051f), .035);
   if (!M.her) d = sm(d, rc(p, add(NB, v(-.05, -.015, .0)), add(NB, v(.05, -.015, .0)), .035, .035), .04);
-  for (int i = 0; i < 2; i++) { float a = M.her ? .037 : .043; V m = mix3(M.el[i], M.ha[i], .32); float f = rc(p, mix3(SH[i], M.el[i], .3), M.el[i], a, a * .86f); f = sm(f, rc(p, M.el[i], m, a * .84f, a * .9f), .02); f = sm(f, rc(p, m, M.ha[i], a * .9f, a * .6f), .02); f = sm(f, hand(p, i), .018); d = mn(d, f); }
-  if (M.top == 2) for (int i = 0; i < 2; i++) d = mn(d, rc(p, M.kn[i], M.an[i], .048, .033));
+  for (int i = 0; i < 2; i++) { float a = M.her ? .031f : .043f; V m = mix3(M.el[i], M.ha[i], .32); float f = rc(p, mix3(SH[i], M.el[i], .3), M.el[i], a, a * .86f); f = sm(f, rc(p, M.el[i], m, a * .84f, a * .9f), .02); f = sm(f, rc(p, m, M.ha[i], a * .9f, a * .6f), .02); f = sm(f, hand(p, i), .018); d = mn(d, f); }
+  if (M.top == 2) for (int i = 0; i < 2; i++) d = mn(d, rc(p, M.kn[i], M.an[i], .043, .029));
   for (int i = 0; i < 2; i++) d = mn(d, rc(p, mix3(M.kn[i], M.an[i], .8), add(M.an[i], v(0, -.03, 0)), .036, .036));
   return d;
 }
-static float lips(V p) { V h = hd(p); h.y -= 7 * h.x * h.x; return ell(h, v(0, -.053, .079), v(.0215, .0072, .0098)); }
-static float eye(V p) { V h = hd(p); h.x = fabsf(h.x); return ell(h, v(.031, .0095, .0745), v(.0135, .0068, .0105)); }
-static float iris(V p) { V h = hd(p); h.x = fabsf(h.x); return mn(ell(h, v(.031, .0095, .081), v(.0058, .0058, .0049)), rc(h, v(.018, .0165, .0835), v(.0435, .0145, .0745), .0016, .0014)); }
+static float lips(V p) { V h = hd(p); h.y -= 13 * h.x * h.x - .001f; return ell(h, v(0, -.053, .079), v(.0215f * M.mouth, .0072f * (.5f + .5f * M.mouth), .0098)); }
+static float eye(V p) { V h = hd(p); h.x = fabsf(h.x); return ell(h, v(.031, .0095, .0745), v(.014, M.her ? .0084f : .0072f, .0107)); }
+static float iris(V p) { V h = hd(p); h.x = fabsf(h.x); return mn(ell(h, v(.031, .0095, .081), v(.0064, .0066, .0049)), rc(h, v(.018, .0178, .0832), v(.0445, .0165, .0738), M.her ? .0019f : .0014f, .0012)); }
 static float strands(V h, float f) { float a = atan2f(h.x, h.z + .02f); return .0016f * sinf(a * f + 4 * ns(mul(h, 16))) + .004f * (ns(v(a * 5, h.y * 7, 3)) - .5f); }
 static float hair(V p) {
   V h = hd(p), m = v(fabsf(h.x), h.y, h.z); float d, g = strands(h, M.her ? 46 : 38);
@@ -103,36 +103,39 @@ static float hair(V p) {
   if (M.helm) d = mx(d, h.y + .05f);
   return d;
 }
-static float brow(V p) { V h = hd(p); h.x = fabsf(h.x); return rc(h, v(.015, .031, .0885), v(.046, .0335, .0715), M.her ? .0026 : .0038, .0018); }
+static float brow(V p) { V h = hd(p); h.x = fabsf(h.x); return rc(h, v(.015, .0345, .0875), v(.047, .035, .0705), M.her ? .0018f : .0033f, .0013); }
 static float beard(V p) { V h = hd(p); float d = face(h) - .003f; d = mx(d, h.y + .034f - .85f * mx(fabsf(h.x) - .03f, 0)); d = mx(d, -ell(h, v(0, -.052, .092), v(.025, .0105, .03))); d = mx(d, -(ell(h, v(0, -.012, .09), v(.05, .032, .045)))); d = mn(d, mx(face(h) - .003f, mx(fabsf(h.y + .0385f + 5 * h.x * h.x) - .0045f, mx(fabsf(h.x) - .027f, -h.z)))); return mx(d, -(h.z - .012f)); }
 static float ridge(V p) { float a = 1 - fabsf(2 * ns(p) - 1); return a * a; }
 static float creases(V p, float amt) { float w = 1.3f * ns(v(p.x * 5 + M.seed, p.y * 4, p.z * 5)); V q = v(p.x * 9 + M.seed * 3.1f + p.y * 3.5f, p.y * 3.2f + w * 1.6f, p.z * 9); float a = ridge(q); return -amt * (.62f * a * a + .3f * ns(mul(q, .8f))); }
 static float torso(V p, float hem, float puff) {
   V q = sub(p, M.pel); q.x -= M.lean.x * q.y; q.z -= M.lean.z * q.y; float y = q.y;
   static const float m[][4] = {{-.6f, .2f, .165f, 0}, {-.1f, .16f, .117f, 0}, {.06f, .146f, .108f, .005f}, {.18f, .142f, .104f, .004f}, {.33f, .17f, .118f, .006f}, {.41f, .152f, .104f, -.006f}, {.475f, .082f, .072f, -.014f}, {.53f, .056f, .055f, -.014f}};
-  static const float f[][4] = {{-.62f, .235f, .185f, 0}, {-.3f, .2f, .15f, 0}, {-.06f, .172f, .122f, -.006f}, {.08f, .148f, .102f, 0}, {.18f, .124f, .09f, .002f}, {.32f, .146f, .114f, .014f}, {.4f, .13f, .092f, 0}, {.47f, .068f, .064f, -.012f}, {.53f, .046f, .048f, -.012f}};
+  static const float f[][4] = {{-.62f, .225f, .175f, 0}, {-.3f, .183f, .138f, 0}, {-.08f, .156f, .112f, -.006f}, {.06f, .134f, .094f, 0}, {.17f, .108f, .08f, .002f}, {.32f, .126f, .092f, .008f}, {.4f, .115f, .08f, 0}, {.47f, .06f, .056f, -.012f}, {.53f, .042f, .044f, -.012f}};
   const float (*k)[4] = M.her ? f : m; int n = M.her ? 9 : 8; float w = key(y, k, n, 1) * M.fat + puff, dd = key(y, k, n, 2) * M.fat + puff, zc = key(y, k, n, 3);
   float r = powf(powf(fabsf(q.x) / w, 2.3f) + powf(fabsf(q.z - zc) / dd, 2.3f), 1 / 2.3f), d = (r - 1) * dd; 
-  if (M.her) { V b = v(fabsf(q.x), q.y, q.z); d = sm(d, ell(b, v(.066, .315, .082), v(.056, .058, .048)), .05); }
+  if (M.her) { V b = v(fabsf(q.x), q.y, q.z); d = sm(d, ell(b, v(.057, .312, .064), v(.05, .052, .042)), .05); }
   d = sM(d, hem - y, .012); return sM(d, y - .5f, .02);
 }
+static float legs(V p);
 static float top(V p) {
   float hem = M.top == 1 ? -.44f : M.top == 2 ? -.4f : M.her ? -.07f : -.12f; if (M.sit && M.top) hem = -.12f; if (M.sit) hem = mx(hem, -.1f);
-  float d = torso(p, hem, .006f + (M.top == 0 && !M.her ? .008f : 0)); int full = M.top == 3; float t = full ? 1 : M.her ? .62f : .72f, a = M.her ? .046f : .054f;
+  float d = torso(p, hem, .006f + (M.top == 0 && !M.her ? .008f : 0)); int full = M.top == 3; float t = full ? 1 : M.her ? .62f : .72f, a = M.her ? .04f : .054f;
   for (int i = 0; i < 2; i++) { V e = full ? M.el[i] : mix3(SH[i], M.el[i], t); d = sm(d, rc(p, add(NB, v((i ? .04f : -.04f), -.022f, -.004f)), SH[i], .034, a * .96f), .05);
-    float s = rc(p, SH[i], e, a, full ? .05f : a * .98f + .004f); if (!full) { V dr = norm(sub(e, SH[i])); s = sM(s, dot(sub(p, e), dr) - .012f, .008f); } else { V m = mix3(M.el[i], M.ha[i], .82); s = sm(s, rc(p, e, m, .048, .038), .02); V dr = norm(sub(M.ha[i], M.el[i])); s = mx(s, -1e3f) ; float cut = dot(sub(p, m), dr) - .012f; if (len(sub(p, m)) < .09f) s = sM(s, cut, .008f); }
+    float s = rc(p, SH[i], e, a, full ? (M.her ? .04f : .05f) : a * .98f + .004f); if (!full) { V dr = norm(sub(e, SH[i])); s = sM(s, dot(sub(p, e), dr) - .012f, .008f); } else { V m = mix3(M.el[i], M.ha[i], .82); s = sm(s, rc(p, e, m, M.her ? .039f : .048f, M.her ? .032f : .038f), .02); V dr = norm(sub(M.ha[i], M.el[i])); s = mx(s, -1e3f) ; float cut = dot(sub(p, m), dr) - .012f; if (len(sub(p, m)) < .09f) s = sM(s, cut, .008f); }
     d = sm(d, s, .05); }
   V q = sub(p, M.pel); float low = 1 - ss(.05, .3, q.y), arm = 1 - ss(.03f, .2f, mn(len(sub(p, M.el[0])), len(sub(p, M.el[1])))), pit = 1 - ss(.02, .14, mn(len(sub(p, add(SH[0], v(.02, -.09, .03)))), len(sub(p, add(SH[1], v(-.02, -.09, .03))))));
   d += creases(p, .0045f + .006f * low + .011f * arm + .009f * pit); 
   if (M.top == 1 && !M.sit) { float g = 1; for (int i = 0; i < 2; i++) g = mn(g, rc(p, HP[i], mix3(M.kn[i], M.an[i], .12), .098, .082)); g = sM(g, M.pel.y + hem - p.y, .01f); d = sm(d, g, .07); }
+  if (M.top != 1 && M.top != 2 && !M.sit) { V q2 = sub(p, M.pel); if (q2.y < .1f && q2.y > hem - .05f) { float g = sM(legs(p) - .009f, mx(hem - q2.y, q2.y - .06f), .008f); d = sm(d, g, .02f); } }
   // Neckline
   V n = add(NB, v(0, .03, .035)); d = sM(d, -ell(p, n, v(M.her ? .068 : .062, .075, .062)), .008);
-  if (!M.her && M.top == 3) { V c = sub(p, add(NB, v(0, .012, .004))); float r = sqrtf(c.x * c.x * .85f + c.z * c.z) - .064f; float col = sqrtf(r * r + powf(mx(fabsf(c.y + .25f * c.z) - .02f, 0), 2)) - .007f; if (c.z > .045f) col = mx(col, .012f - fabsf(c.x)); d = mn(d, col); }
+  if (M.top == 3) { V c = sub(p, add(NB, v(0, .012, .004))); float r = sqrtf(c.x * c.x * .85f + c.z * c.z) - .064f; float col = sqrtf(r * r + powf(mx(fabsf(c.y + .25f * c.z) - .02f, 0), 2)) - .007f; if (c.z > .045f) col = mx(col, .012f - fabsf(c.x)); d = mn(d, col); }
   return d;
 }
+static float jacket(V p) { int t = M.top; M.top = 3; float d = top(p) - .013f; M.top = t; V q = sub(p, M.pel); q.z -= M.lean.z * q.y; if (q.z > -.02f) d = sM(d, .045f + .07f * ss(.45f, .0f, q.y) - fabsf(q.x), .012f); V c = sub(p, add(NB, v(0, .004, -.004))); float r = sqrtf(c.x * c.x * .8f + c.z * c.z) - .072f; float col = sqrtf(r * r + powf(mx(fabsf(c.y + .35f * c.z) - .022f, 0), 2)) - .008f; if (c.z > .03f) col = mx(col, .035f - fabsf(c.x)); return mn(d, col); }
 static float legs(V p) {
-  int tight = M.top == 1; float th = M.her ? .083f : .088f, kn = tight ? .053f : .062f, an = tight ? .04f : M.her ? .058f : .057f; if (M.top == 2) return 1;
-  float d = ell(p, add(M.pel, v(0, -.015, M.her ? -.012 : -.004)), v(.158 * M.fat, .12, .112)); 
+  int tight = M.top == 1; float th = M.her ? .072f : .088f, kn = tight ? .053f : M.wide ? .068f : M.her ? .049f : .062f, an = tight ? .036f : M.wide ? .082f : M.her ? .041f : .057f; if (M.top == 2) return 1;
+  float d = ell(p, add(M.pel, v(0, -.015, M.her ? -.012 : -.004)), v((M.her ? .14f : .158f) * M.fat, .12, M.her ? .1f : .112f)); 
   for (int i = 0; i < 2; i++) { V m = mix3(HP[i], M.kn[i], .4); float l = rc(p, HP[i], m, th * 1.05f, th * .96f); l = sm(l, rc(p, m, M.kn[i], th * .96f, kn), .03); V c = add(mix3(M.kn[i], M.an[i], .33), v(0, 0, -.012)); l = sm(l, rc(p, M.kn[i], c, kn, kn * .98f), .03); l = sm(l, rc(p, c, M.an[i], kn * .98f, an), .03);
     float a = 1 - ss(.02, .2, len(sub(p, M.kn[i]))), b = 1 - ss(.0, .17, len(sub(p, M.an[i]))); V dr = norm(sub(M.an[i], M.kn[i])); float t = dot(sub(p, M.an[i]), dr);
     l += -(tight ? .003f : .011f) * b * (.5f + .5f * sinf(t * 150 + 5 * ns(mul(p, 14)))) - .006f * a * ridge(v(p.x * 8, p.y * 26, p.z * 8)); d = sm(d, l, i ? .035f : .05f); l = 0; }
@@ -224,15 +227,16 @@ static void man(const char *dir, const char *name) {
   static float (*body)(V); body = skin; skinit(skin, SKIN, hl, hh, .0036); skinit(skin, SKIN, L, v(cut.x, HC.y - .155f, cut.z), .0062);
   if (!M.helm || 1) { skinit(lips, LIPS, hl, hh, .0022); skinit(eye, EYE, hl, hh, .0022); skinit(iris, IRIS, hl, hh, .0016); skinit(brow, HAIR, hl, hh, .0016); }
   skinit(hair, HAIR, sub(HC, v(.17, .45, .22)), hh, .0048); if (M.beard) skinit(beard, BEARD, hl, hh, .0036);
-  skinit(top, TOP, L, add(U, v(0, .1, 0)), .0066); skinit(legs, LEGS, L, v(U.x, M.pel.y + .15f, U.z), .0072); skinit(shoe, SHOE, L, U, .0058); skinit(sole, SOLE, L, U, .006);
+  skinit(top, TOP, L, add(U, v(0, .1, 0)), .0066); if (M.jac) skinit(jacket, JACKET, L, add(U, v(0, .1, 0)), .0066); skinit(legs, LEGS, L, v(U.x, M.pel.y + .15f, U.z), .0072); skinit(shoe, SHOE, L, U, .0058); skinit(sole, SOLE, L, U, .006);
   if (M.bag) { skinit(bag, BAG, sub(L, v(.1, 0, .2)), add(U, v(0, .1, 0)), .0075); skinit(strap, STRAP, L, add(U, v(0, .1, 0)), .0065); } if (M.scarf) skinit(scarf, SCARF, L, add(U, v(0, .1, 0)), .0066);
   if (M.phone) skinit(phone, PHONE, sub(M.ha[1], e), add(M.ha[1], e), .004); if (M.cup) skinit(cup, CUP, sub(M.ha[1], e), add(M.ha[1], e), .0045);
   if (M.helm) { skinit(helm, HELM, sub(HC, e), add(HC, e), .0065); skinit(visor, VISOR, sub(HC, e), add(HC, e), .0065); }
   end(); }
 static float R(int n) { return hs(n, 17, 5); }
+static int idx;
 static void pose(int kind, int her, int s) { // 0 walk 1 stand 2 chat 3 phone 4 sit 5 chai 6 ride scooter 7 pillion 8 ride motorcycle
-  memset(&M, 0, sizeof M); M.her = her; M.seed = s; M.fat = .95f + .14f * R(s); M.pel = v(0, .93, 0); M.lean = v(0, 0, .02); M.yaw = (R(s + 1) - .5f) * .7f; M.pitch = .04f; M.hair = s % 3; M.beard = !her && s % 2 == 0; M.top = her ? (s % 3 == 0 ? 1 : s % 3 == 1 ? 0 : 1) : (s % 2 ? 3 : 0); M.scarf = her && M.top == 1 && s % 2 == 0; if (!her) M.hair = s % 2;
-  for (int i = 0; i < 2; i++) { float x = i ? 1 : -1, w = (her ? .139f : .163f); M.fyaw[i] = x * .16f; M.curl[i] = .45f; V o = M.pel;
+  memset(&M, 0, sizeof M); M.her = her; M.seed = s; M.fat = .95f + .14f * R(s); M.jaw = .92f + .17f * R(s + 40); M.nose = .75f + .5f * R(s + 50); M.mouth = .88f + .26f * R(s + 60); M.pel = v(0, .93, 0); M.lean = v(0, 0, .02); M.yaw = (R(s + 1) - .5f) * .7f; M.pitch = .04f; M.hair = s % 3; M.beard = !her && s % 2 == 0; if (her) { static const int O[8] = {0, 4, 2, 3, 5, 6, 2, 1}; int o = O[idx % 8]; M.top = o == 1 ? 1 : o == 2 ? 2 : o == 3 ? 3 : 0; M.jac = o == 4 || o == 6; M.wide = o == 5 || o == 6; } else { M.top = s % 2 ? 3 : 0; M.jac = !M.top && idx % 3 == 1; } M.scarf = her && M.top == 1; if (!her) M.hair = s % 2; else M.hair = idx % 5 == 1 ? 1 : idx % 5 == 3 ? 2 : 0;
+  for (int i = 0; i < 2; i++) { float x = i ? 1 : -1, w = (her ? .128f : .163f); M.fyaw[i] = x * .16f; M.curl[i] = .45f; V o = M.pel;
     M.kn[i] = v(x * .098f, .5, .022); M.an[i] = v(x * .108f, .085, -.015); M.el[i] = add(o, v(x * (w + .055f), .19, -.035)); M.ha[i] = add(o, v(x * (w + .045f), -.035, .045));
     if (kind == 0) { float f = x * (s % 2 ? 1 : -1), st = .2f; int fr = f > 0; M.kn[i] = v(x * .09f, fr ? .515 : .5, fr ? .17 : .035); M.an[i] = v(x * .085f, fr ? .11 : .15, fr ? st + .06f : -.24); M.toe[i] = fr ? -.22f : .62f; M.fyaw[i] = x * .06f; M.el[i] = add(o, v(x * (w + .045f), .2, -f * .11f - .03f)); M.ha[i] = add(o, v(x * (w + .02f), .0 + (f < 0 ? .05f : 0), -f * .17f + .05f)); M.pel.y = .915f; }
     if (kind == 1 || kind == 2) { int relax = i == (s & 1); if (relax) { M.kn[i] = v(x * .135f, .5, .075); M.an[i] = v(x * .165f, .085, .04); M.fyaw[i] = x * .42f; } }
@@ -242,9 +246,9 @@ static void pose(int kind, int her, int s) { // 0 walk 1 stand 2 chat 3 phone 4 
     if (kind == 4) { M.sit = 1; o = M.pel = v(0, .915, 0); M.lean = v(0, 0, .08); M.kn[i] = v(x * .1f, .87, .4); M.an[i] = v(x * (.1f + .05f * R(s + i)), .45, .43 + .1f * (R(s + 3 + i) - .5f)); M.toe[i] = .15f; M.el[i] = add(o, v(x * (w + .05f), .2, .06)); M.ha[i] = (s + i) % 3 == 0 ? add(o, v(x * .06f, .27, .27)) : add(o, v(x * .1f, .055, .27)); M.curl[i] = .5f; }
     if (kind == 6 || kind == 8) { int b = kind == 8; M.sit = 1; o = M.pel = v(0, b ? .985 : .955, b ? -.25 : -.2); M.lean = v(0, 0, b ? .2 : .1); M.kn[i] = v(x * (b ? .2f : .13f), b ? .86 : .84, b ? .17 : .22); M.an[i] = v(x * (b ? .185f : .1f), b ? .42 : .44, b ? .0 : .16); M.ha[i] = b ? v(x * .345f, 1.08, .225) : v(x * .275f, 1.06, .205); M.el[i] = b ? v(x * .3f, 1.17, .02) : v(x * .275f, 1.14, .0); M.curl[i] = 1.25f; M.fyaw[i] = x * .1f; M.helm = 1; M.yaw = 0; M.pitch = .05f; }
     if (kind == 7) { M.sit = 1; o = M.pel = v(0, .985, -.52); M.lean = v(0, 0, .12); M.kn[i] = v(x * .24f, .88, -.14); M.an[i] = v(x * .23f, .45, -.3); M.toe[i] = .2f; M.el[i] = add(o, v(x * (w + .04f), .2, .06)); M.ha[i] = add(o, v(x * .15f, .13, .2)); M.curl[i] = .8f; } }
-  if (kind < 4) M.bag = s % 4 == 1 ? 1 : her && s % 4 == 3 ? 2 : 0; if (kind == 7 && !her) M.bag = 1; if (kind == 8) { M.bag = 1; M.top = 3; } if (kind == 6 || kind == 7) { M.top = her ? 0 : s % 2 ? 3 : 0; M.scarf = 0; } if (kind == 4 && her) M.top = 0, M.scarf = 0; if (M.bag == 1) { if (her) M.hair = 1; M.scarf = 0; } }
-int main(int c, char **a) { const char *d = a[1]; const char *K[] = {"walk", "stand", "chat", "phone", "sit", "chai", "ride", "pillion", "moto"}; int N[][2] = {{3, 3}, {2, 2}, {4, 4}, {1, 1}, {2, 2}, {1, 1}, {2, 1}, {1, 2}, {1, 0}}; char n[64];
-  if (c < 3 || a[2][0] == 'p') for (int k = 0; k < 9; k++) for (int h = 0; h < 2; h++) for (int i = 0; i < N[k][h]; i++) { pose(k, h, k * 7 + i + h * 3); snprintf(n, 64, "%s_%c%d", K[k], h ? 'f' : 'm', i); man(d, n); }
+  if (kind < 4) M.bag = s % 4 == 1 ? 1 : her && s % 4 == 3 ? 2 : 0; if (kind == 7 && !her) M.bag = 1; if (kind == 8) { M.bag = 1; M.top = 3; } if (kind == 6 || kind == 7) { M.wide = 0; if (kind == 6) M.jac = 0; M.top = her ? 0 : s % 2 ? 3 : 0; M.scarf = 0; } if (kind == 4 && her) { M.scarf = 0; M.top = idx == 2 ? 3 : 0; M.jac = idx == 1; M.wide = 0; } if (kind == 8) M.jac = 0; if (M.bag == 1) { if (her) M.hair = 1; M.scarf = 0; } }
+int main(int c, char **a) { const char *d = a[1]; const char *K[] = {"walk", "stand", "chat", "phone", "sit", "chai", "ride", "pillion", "moto"}; int N[][2] = {{3, 6}, {2, 4}, {4, 7}, {2, 2}, {3, 4}, {2, 2}, {2, 1}, {1, 2}, {1, 0}}; char n[64];
+  if (c < 3 || a[2][0] == 'p') for (int k = 0; k < 9; k++) for (int h = 0; h < 2; h++) for (int i = 0; i < N[k][h]; i++) { idx = i + (k == 1 || k == 3 ? 3 : k == 5 ? 1 : k == 7 ? 1 : 0); if (k == 4) idx = i % 3; pose(k, h, k * 7 + i + h * 3); snprintf(n, 64, "%s_%c%d", K[k], h ? 'f' : 'm', i); man(d, n); }
   V l = v(-.45, -.02, -1.1), u = v(.45, 1.4, 1.05);
   begin(d, "scooter"); skinit(sPaint, PAINT, l, u, .0068); skinit(sTrim, TRIM, l, u, .0068); skinit(sSeat, SEAT, l, u, .007); skinit(sSil, SILVER, l, u, .0062); skinit(sRim, ENGINE, l, u, .0058); skinit(sEng, ENGINE, l, u, .0068); skinit(sLamp, LAMP, l, u, .006); skinit(sTail, TAIL, l, u, .005); skinit(sAmb, AMBER, l, u, .005); skinit(sPlate, PLATE, l, u, .005); skinit(sTy, TYRE, l, u, .0062); skinit(sDi, DISC, l, u, .005); end();
   begin(d, "motorcycle"); skinit(bPaint, PAINT, l, u, .0066); skinit(bTrim, TRIM, l, u, .0066); skinit(bSeat, SEAT, l, u, .007); skinit(bSil, SILVER, l, u, .0062); skinit(bRim, ENGINE, l, u, .0058); skinit(bEng, ENGINE, l, u, .006); skinit(bLamp, LAMP, l, u, .006); skinit(bTail, TAIL, l, u, .005); skinit(bAmb, AMBER, l, u, .005); skinit(bPlate, PLATE, l, u, .005); skinit(bTy, TYRE, l, u, .0062); skinit(bDi, DISC, l, u, .005); end();
