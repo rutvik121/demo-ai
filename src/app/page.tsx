@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 const labs = [
+  { href: "/lab/window", name: "Baori", note: "Stepwell behind the screen, seen with head tracking" },
   { href: "/lab/three", name: "Three.js", note: "3D scene through React Three Fiber" },
   { href: "/lab/excalidraw", name: "Excalidraw", note: "Embedded whiteboard" },
   { href: "/lab/remotion", name: "Remotion", note: "Video composition in the player" },
@@ -10,7 +11,7 @@ export default function Home() {
   return (
     <main className="mx-auto w-full max-w-2xl px-6 py-24">
       <h1 className="text-4xl font-semibold tracking-tight">Demo AI</h1>
-      <p className="mt-3 opacity-70">One page per library, to check that each one works.</p>
+      <p className="mt-3 opacity-70">Experiments, and one test page per library.</p>
       <ul className="mt-10 divide-y divide-current/15 border-y border-current/15">
         {labs.map((lab) => (
           <li key={lab.href}>

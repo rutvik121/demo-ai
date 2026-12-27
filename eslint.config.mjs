@@ -14,6 +14,7 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Third-party agent skills:
     ".claude/**",
+    "public/mediapipe/**",
   ]),
 ]);
 

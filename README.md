@@ -7,6 +7,7 @@ Test bed for trying out libraries and agent skills before using them elsewhere.
 
 - Libraries: Next.js, Tailwind, GSAP, Lenis, Three.js, React Three Fiber, Remotion, Excalidraw, HyperFrames
 - Test pages: `/lab/three`, `/lab/excalidraw`, `/lab/remotion`
+- Baori: `/lab/window`, a head-tracked 3D window. `npm run standalone` packs it into `dist/baori.html`
 - Agent skills: `.claude/skills` (each keeps its own licence file)
 
 ## Licence limits
