@@ -1,0 +1,56 @@
+import * as THREE from "three";
+
+// Reads the sculpted people and two-wheelers (scripts/sculpt) and colours them per copy.
+type Lod = { v: number; i: number; p: number; n: number; t: number };
+export type Sculpts = { meta: Record<string, Lod[]>; bin: ArrayBuffer };
+/** How a surface behaves: see the shader below. */
+export const K = { skin: 0, cloth: 1, denim: 2, hair: 3, matte: 4, paint: 5, metal: 6, glass: 7, lit: 8, floral: 9, checks: 10, stripes: 11 } as const;
+export type Look = Record<number, [string, number]>;
+export const PART = { skin: 0, lips: 1, eye: 2, iris: 3, hair: 4, top: 5, legs: 6, shoe: 7, sole: 8, bag: 9, strap: 10, scarf: 11, phone: 12, cup: 13, helm: 14, visor: 15, beard: 16, paint: 20, trim: 21, seat: 22, silver: 23, engine: 24, lamp: 25, tail: 26, amber: 27, plate: 28, tyre: 29, disc: 30 } as const;
+
+export async function loadSculpts(locate: (f: string) => string): Promise<Sculpts> {
+  const [meta, bin] = await Promise.all([fetch(locate("models.json")).then((r) => r.json()), fetch(locate("models.bin")).then((r) => r.arrayBuffer())]);
+  return { meta, bin };
+}
+export function sculpt(s: Sculpts, name: string, look: Look, lod = 0) {
+  const l = s.meta[name][lod], g = new THREE.BufferGeometry(), q = new Int16Array(s.bin, l.p, l.v * 3), n = new Int8Array(s.bin, l.n, l.v * 4);
+  const pos = new Float32Array(l.v * 3), nor = new Float32Array(l.v * 3), col = new Float32Array(l.v * 3), kind = new Float32Array(l.v), c = new THREE.Color();
+  for (let i = 0; i < l.v; i++) {
+    const [hex, k] = look[n[i * 4 + 3]] ?? ["#ff00ff", 1]; c.set(hex); kind[i] = k; col.set([c.r, c.g, c.b], i * 3);
+    for (let a = 0; a < 3; a++) { pos[i * 3 + a] = q[i * 3 + a] / 8192; nor[i * 3 + a] = n[i * 4 + a] / 127; }
+  }
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.BufferAttribute(nor, 3)); g.setAttribute("color", new THREE.BufferAttribute(col, 3)); g.setAttribute("kind", new THREE.BufferAttribute(kind, 1));
+  g.setIndex(new THREE.BufferAttribute(new Uint16Array(s.bin, l.t, l.i), 1));
+  return g;
+}
+
+export function sculptMaterial() {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
+  m.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute float kind; flat varying float vK; varying vec3 vO; varying vec3 vN;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvK=kind; vO=position; vN=normal;");
+    s.fragmentShader = s.fragmentShader.replace("#include <common>", /* glsl */ `#include <common>
+      flat varying float vK; varying vec3 vO; varying vec3 vN;
+      float h3(vec3 p){p=fract(p*vec3(.1031,.1030,.0973));p+=dot(p,p.yxz+33.33);return fract((p.x+p.y)*p.z);}
+      float n3(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(mix(mix(h3(i),h3(i+vec3(1,0,0)),f.x),mix(h3(i+vec3(0,1,0)),h3(i+vec3(1,1,0)),f.x),f.y),mix(mix(h3(i+vec3(0,0,1)),h3(i+vec3(1,0,1)),f.x),mix(h3(i+vec3(0,1,1)),h3(i+vec3(1,1,1)),f.x),f.y),f.z);}
+      bool is(float k){return abs(vK-k)<.5;}`)
+      .replace("#include <color_fragment>", /* glsl */ `#include <color_fragment>
+        vec3 w=abs(vN); vec2 cu=w.x>w.z?vO.zy:vO.xy; float big=n3(vO*9.),fine=n3(vO*70.); float px=fwidth(vO.y)*60.;
+        if(is(0.)){ diffuseColor.rgb*=.90+.2*n3(vO*30.); }
+        if(is(1.)||vK>8.5) diffuseColor.rgb*=.90+.12*big+.06*fine;
+        if(is(2.)){ diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*1.5+.05,.55*smoothstep(.3,.9,max(vN.z,0.)*.8+big*.25)); diffuseColor.rgb*=.86+.24*fine; }
+        if(is(3.)) diffuseColor.rgb*=.6+.8*n3(vec3(vO.x*170.,vO.y*14.,vO.z*170.));
+        if(is(4.)) diffuseColor.rgb*=.86+.24*fine;
+        if(is(9.)){ vec2 g=cu*24.; vec2 id=floor(g),f=fract(g)-.5; float r=h3(vec3(id,3.)); f+=(vec2(r,h3(vec3(id,7.)))-.5)*.45; float a=atan(f.y,f.x); float pet=smoothstep(.04,-.04,length(f)-.20-.09*cos(a*5.+r*6.)); diffuseColor.rgb=mix(diffuseColor.rgb,r>.55?vec3(.92,.84,.68):vec3(.75,.18,.12),pet*step(.25,r)*clamp(1.4-px*.25,.0,1.)); }
+        if(is(10.)){ vec2 g=abs(fract(cu*13.)-.5); float a=smoothstep(.30,.34,g.x),b=smoothstep(.30,.34,g.y); diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*.34,(a+b)*.42); diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.8,.77,.7),smoothstep(.04,.02,abs(g.x-.12))*.35); }
+        if(is(11.)){ float a=smoothstep(.22,.28,abs(fract(vO.y*15.)-.5)); diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.78,.76,.70),a*.85); }`)
+      .replace("#include <roughnessmap_fragment>", "float roughnessFactor=is(0.)?.56:is(3.)?.42:is(4.)?.62:is(5.)?.24:is(6.)?.30:is(7.)?.06:is(8.)?.2:.94;")
+      .replace("#include <metalnessmap_fragment>", "float metalnessFactor=is(6.)?.85:is(7.)?.3:0.;")
+      .replace("#include <normal_fragment_maps>", /* glsl */ `if(is(1.)||is(2.)||vK>8.5){ float e=.5*n3(vO*30.)+.5*n3(vO*120.); vec3 dx=dFdx(-vViewPosition),dy=dFdy(-vViewPosition); vec3 r1=cross(dy,normal),r2=cross(normal,dx); float dt=dot(dx,r1); vec3 gr=sign(dt)*(dFdx(e)*r1+dFdy(e)*r2)*.0016; normal=normalize(abs(dt)*normal-gr); }`)
+      .replace("#include <lights_fragment_end>", /* glsl */ `#include <lights_fragment_end>
+        // Light bleeding through skin at the shadow edge; a soft rim on cloth
+        if(is(0.)) reflectedLight.indirectDiffuse+=diffuseColor.rgb*vec3(.09,.035,.022);
+        if(vK<2.5&&vK>.5||vK>8.5){ float f=1.-max(dot(normal,normalize(vViewPosition)),0.); reflectedLight.indirectDiffuse+=diffuseColor.rgb*f*f*f*.25; }`)
+      .replace("#include <emissivemap_fragment>", "if(is(8.)) totalEmissiveRadiance+=vColor.rgb*.35;");
+  };
+  return m;
+}
