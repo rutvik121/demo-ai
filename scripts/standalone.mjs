@@ -7,7 +7,7 @@ const js = await build({
 const files = JSON.parse(document.getElementById("files").textContent);
 const urls = {};
 for (const [name, b64] of Object.entries(files)) {
-  const type = name.endsWith(".js") ? "text/javascript" : name.endsWith(".wasm") ? "application/wasm" : "application/octet-stream";
+  const type = name.endsWith(".js") ? "text/javascript" : name.endsWith(".wasm") ? "application/wasm" : name.endsWith(".jpg") ? "image/jpeg" : "application/octet-stream";
   urls[name] = URL.createObjectURL(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type }));
 }
 mountWell(document.getElementById("app"), (f) => urls[f] ?? f);`, resolveDir: ".", loader: "ts" },
@@ -16,8 +16,9 @@ mountWell(document.getElementById("app"), (f) => urls[f] ?? f);`, resolveDir: ".
 const files = {};
 // Every current browser has the faster SIMD build, so the fallback stays out.
 for (const f of await readdir("public/mediapipe")) if (!f.includes("solution_wasm")) files[f] = await readFile(`public/mediapipe/${f}`, "base64");
+for (const f of await readdir("public/baori")) files[f] = await readFile(`public/baori/${f}`, "base64");
 const font = await readFile("node_modules/@fontsource/rozha-one/files/rozha-one-latin-400-normal.woff2", "base64");
 await mkdir("dist", { recursive: true });
 await writeFile("dist/baori.html", `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Baori</title>
-<style>@font-face{font-family:"Rozha One";src:url(data:font/woff2;base64,${font}) format("woff2")}*{box-sizing:border-box}body{margin:0;background:#0a3234}</style></head>
+<style>@font-face{font-family:"Rozha One";src:url(data:font/woff2;base64,${font}) format("woff2")}*{box-sizing:border-box}body{margin:0;background:#2a1c12}</style></head>
 <body><div id="app"></div><script type="application/json" id="files">${JSON.stringify(files)}</script><script>${js.outputFiles[0].text.replaceAll("</script", "<\\/script")}</script></body></html>`);

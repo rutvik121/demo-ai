@@ -1,12 +1,13 @@
+import { VideoTexture } from "three";
 import { Well } from "./scene";
 import { HeadTracker, REST, type Head } from "./tracker";
 
 const CSS = `
-.well{position:fixed;inset:0;background:#0a3234;color:#fff3e0;overflow:hidden;font:500 16px/1.45 var(--font-geist-sans,system-ui),sans-serif;touch-action:none}
+.well{position:fixed;inset:0;background:#2a1c12;color:#fff3e0;overflow:hidden;font:500 16px/1.45 var(--font-geist-sans,system-ui),sans-serif;touch-action:none}
 .well canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
-.well-intro{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;text-align:center;padding:24px;transition:opacity .7s,visibility .7s;background:radial-gradient(closest-side,rgb(6 26 27/.86),rgb(6 26 27/.45) 70%,transparent)}
+.well-intro{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;text-align:center;padding:24px;transition:opacity .7s,visibility .7s;background:radial-gradient(closest-side,rgb(24 14 8/.80),rgb(24 14 8/.42) 70%,transparent)}
 .well-intro[data-off]{opacity:0;visibility:hidden}
-.well h1{font:400 clamp(56px,11vw,132px)/.95 "Rozha One",serif;margin:0 0 16px;letter-spacing:-.01em;color:#ffcf7a}
+.well h1{font:400 clamp(56px,11vw,132px)/.95 "Rozha One",serif;margin:0 0 16px;letter-spacing:-.01em;color:#fff3e0;text-shadow:0 2px 30px rgb(20 10 4/.6)}
 .well p{margin:0 0 28px;max-width:34ch;text-wrap:balance;font-size:18px}
 .well button{font:inherit;color:inherit;cursor:pointer;min-height:44px;border-radius:6px;border:0;background:none;padding:0 14px}
 .well button:focus-visible{outline:2px solid #ffcf7a;outline-offset:3px}
@@ -19,10 +20,10 @@ const CSS = `
 @media (prefers-reduced-motion:reduce){.well *{transition:none!important}}`;
 
 const HTML = `
-<canvas aria-label="A sandstone stepwell seen through the screen, with lamps floating on the water far below"></canvas>
+<canvas aria-label="A sandstone stepwell seen through a stone window. Steps zigzag up the far wall, and lamps and marigolds float on the water."></canvas>
 <div class="well-bar" data-off><span role="status"></span><span><button class="recentre">Recentre</button><button class="exit">Stop</button></span></div>
 <div class="well-intro"><h1>Baori</h1>
-<p>There is a stepwell behind your screen. Move your head to look around inside it.</p>
+<p>Your screen is a window onto a stepwell. Move your head to look around, and look down to see yourself in the water.</p>
 <button class="go">Use my camera</button><button class="alt">Use the mouse instead</button>
 <small>The camera only finds where your head is. The video stays in this tab and is never sent or saved.</small></div>`;
 
@@ -44,6 +45,19 @@ export function mountWell(root: HTMLElement, locate: (file: string) => string) {
     $(".alt").remove();
     return () => {};
   }
+
+  go.disabled = true;
+  go.textContent = "Opening the window";
+  well.load(locate).then(
+    () => {
+      go.disabled = false;
+      go.textContent = "Use my camera";
+    },
+    (err) => {
+      console.error(err);
+      go.textContent = "The scene did not load. Refresh to try again.";
+    },
+  );
 
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let tracker: HeadTracker | undefined;
@@ -74,6 +88,7 @@ export function mountWell(root: HTMLElement, locate: (file: string) => string) {
   const leave = () => {
     tracker?.stop();
     tracker = undefined;
+    well.setViewer(null);
     mode = "intro";
     bar.dataset.off = "";
     delete intro.dataset.off;
@@ -86,6 +101,7 @@ export function mountWell(root: HTMLElement, locate: (file: string) => string) {
     try {
       await t.start();
       tracker = t;
+      well.setViewer(new VideoTexture(t.video));
       enter("camera");
     } catch (err) {
       t.stop();
@@ -137,19 +153,19 @@ export function mountWell(root: HTMLElement, locate: (file: string) => string) {
       if (lost && !status.textContent!.startsWith("I can't")) {
         say("I can't see your face. Try more light, or sit in front of the camera.");
         wake();
-      } else if (!lost) say("Lean left, right, closer. Closing one eye makes it stronger.");
+      } else if (!lost) say("Lean left, right, closer. Your face is in the water below.");
     } else if (mode === "mouse") {
-      want = { x: pointer.x * 18, y: pointer.y * 12, z: REST.z + zoom };
+      want = { x: pointer.x * 16, y: pointer.y * 9, z: REST.z + zoom };
     } else {
       const s = calm ? 0 : now / 1000;
-      want = { x: Math.sin(s * 0.5) * 9, y: Math.cos(s * 0.37) * 5, z: REST.z };
+      want = { x: Math.sin(s * 0.4) * 6, y: Math.cos(s * 0.3) * 2, z: REST.z };
     }
     const k = 1 - Math.exp(-speed * dt);
-    eye.x += (Math.min(45, Math.max(-45, want.x)) - eye.x) * k;
-    eye.y += (Math.min(32, Math.max(-32, want.y)) - eye.y) * k;
+    eye.x += (Math.min(28, Math.max(-28, want.x)) - eye.x) * k;
+    eye.y += (Math.min(15, Math.max(-10, want.y)) - eye.y) * k;
     eye.z += (Math.min(110, Math.max(28, want.z)) - eye.z) * k;
     root.dataset.eye = `${eye.x.toFixed(1)},${eye.y.toFixed(1)},${eye.z.toFixed(1)}`;
-    well.render(eye, calm ? dt * 0.3 : dt);
+    well.render(eye, calm ? dt * 0.3 : dt, tracker?.lastSeen ? tracker.face : undefined);
   };
   frame = requestAnimationFrame(tick);
 

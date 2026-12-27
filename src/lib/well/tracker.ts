@@ -50,7 +50,9 @@ function loadScript(src: string) {
 export class HeadTracker {
   head: Head = { ...REST };
   lastSeen = 0;
-  private video = document.createElement("video");
+  /** Face box in the frame, 0 to 1, from the top left. */
+  face = { x: 0.5, y: 0.5, w: 0.3, h: 0.4 };
+  readonly video = document.createElement("video");
   private stream?: MediaStream;
   private detector?: Detector;
   private running = false;
@@ -99,6 +101,12 @@ export class HeadTracker {
     const d = list.reduce((a, b) => (b.boundingBox.width > a.boundingBox.width ? b : a));
     const [e1, e2] = d.landmarks;
     const aspect = this.video.videoHeight / this.video.videoWidth;
+    const b = d.boundingBox;
+    const g = this.lastSeen ? 0.6 : 1;
+    this.face.x += (b.xCenter - this.face.x) * g;
+    this.face.y += (b.yCenter - this.face.y) * g;
+    this.face.w += (b.width - this.face.w) * g;
+    this.face.h += (b.height - this.face.h) * g;
     const z = (FACE_CM * FOCAL) / d.boundingBox.width;
     const raw: Head = {
       x: ((0.5 - (e1.x + e2.x) / 2) / FOCAL) * z,

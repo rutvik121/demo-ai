@@ -8,12 +8,12 @@ export default function Page() {
     let off: (() => void) | undefined;
     let gone = false;
     void import("@/lib/well/mount").then(({ mountWell }) => {
-      if (!gone && root.current) off = mountWell(root.current, (f) => `/mediapipe/${f}`);
+      if (!gone && root.current) off = mountWell(root.current, (f) => (f.startsWith("face") ? `/mediapipe/${f}` : `/baori/${f}`));
     });
     return () => {
       gone = true;
       off?.();
     };
   }, []);
-  return <div ref={root} style={{ position: "fixed", inset: 0, background: "#0a3234" }} />;
+  return <div ref={root} style={{ position: "fixed", inset: 0, background: "#2a1c12" }} />;
 }

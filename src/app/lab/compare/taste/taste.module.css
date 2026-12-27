@@ -45,5 +45,5 @@
 .tones{justify-self:stretch}.tones button{flex:1;padding:0 8px}
 .nav{gap:4px 18px}.inside,.reserve{grid-template-columns:minmax(0,1fr)}
 .days ol{grid-template-columns:repeat(5,64vw)}
-.reserve>div{padding:0 20px 48px}.macro{height:400px}}
+.reserve>div{padding:32px 20px 48px}.macro{height:400px}}
 @media(prefers-reduced-motion:reduce){.page *{transition:none!important}}
