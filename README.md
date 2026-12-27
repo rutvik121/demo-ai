@@ -15,3 +15,9 @@ Test bed for trying out libraries and agent skills before using them elsewhere.
 - onetake: noncommercial use only; client or company work needs onetake Pro
 - Remotion: free for individuals and for-profit companies of up to 3 people; larger companies need a licence
 - unslop: CC BY 4.0, credit required
+
+## Changes to the skills
+
+- design-taste-frontend: the automatic Stop hook is removed, so its page check runs only when asked for
+- onetake: the README showcase images are left out
+- remotion: links between its skills point at the sibling folders
